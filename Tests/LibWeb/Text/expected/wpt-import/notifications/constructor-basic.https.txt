@@ -1,0 +1,8 @@
+Harness status: OK
+
+Found 3 tests
+
+3 Pass
+Pass	Called the notification constructor with one argument.
+Pass	Constructing a notification without a NotificationOptions defaults to null.
+Pass	constructing a notification with a NotificationOptions dictionary correctly sets and reflects the silent attribute.
