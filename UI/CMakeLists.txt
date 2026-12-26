@@ -53,6 +53,8 @@ elseif (APPLE)
    add_subdirectory(AppKit)
 elseif(ANDROID)
    add_subdirectory(Android)
+elseif (WIN32)
+   add_subdirectory(Win32)
 else()
     # TODO: Check for other GUI frameworks here when we move them in-tree
     return()
