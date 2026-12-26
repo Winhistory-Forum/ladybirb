@@ -11,8 +11,14 @@
 #include <LibGfx/Font/FontDatabase.h>
 #include <LibGfx/Font/TypefaceSkia.h>
 
+#include <string.h>
+
 #if defined(AK_OS_HAIKU)
 #    include <FindDirectory.h>
+#endif
+
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Windows.h>
 #endif
 
 #ifdef USE_FONTCONFIG
@@ -74,6 +80,11 @@ void FontDatabase::for_each_typeface_with_family_name(FlyString const& family_na
     m_system_font_provider->for_each_typeface_with_family_name(family_name, move(callback));
 }
 
+void FontDatabase::for_each_typeface(Function<void(Typeface const&)> callback)
+{
+    m_system_font_provider->for_each_typeface(move(callback));
+}
+
 ErrorOr<Vector<String>> FontDatabase::font_directories()
 {
 #if defined(USE_FONTCONFIG)
@@ -121,10 +132,21 @@ ErrorOr<Vector<String>> FontDatabase::font_directories()
     } };
 
 #    elif defined(AK_OS_WINDOWS)
-    return Vector<String> { {
-        TRY(String::formatted(R"({}\Fonts)"sv, getenv("WINDIR"))),
-        TRY(String::formatted(R"({}\Microsoft\Windows\Fonts)"sv, getenv("LOCALAPPDATA"))),
-    } };
+    Vector<String> paths;
+
+    // Windows 95 does not set the NT-era profile environment variables, so ask Windows for its
+    // installation directory directly and only use WINDIR as a fallback.
+    char windows_directory[MAX_PATH] = {};
+    if (auto length = GetWindowsDirectoryA(windows_directory, MAX_PATH); length > 0 && length < MAX_PATH)
+        paths.append(TRY(String::formatted(R"({}\Fonts)"sv, StringView { windows_directory, static_cast<size_t>(length) })));
+    else if (auto* windir = getenv("WINDIR"); windir != nullptr && *windir != '\0')
+        paths.append(TRY(String::formatted(R"({}\Fonts)"sv, StringView { windir, strlen(windir) })));
+
+    // Per-user fonts only exist on Windows 10 and later; LOCALAPPDATA is normally unset on Windows 95.
+    if (auto* local_app_data = getenv("LOCALAPPDATA"); local_app_data != nullptr && *local_app_data != '\0')
+        paths.append(TRY(String::formatted(R"({}\Microsoft\Windows\Fonts)"sv, StringView { local_app_data, strlen(local_app_data) })));
+
+    return paths;
 
 #    else
     Vector<String> paths;

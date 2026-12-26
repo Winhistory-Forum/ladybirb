@@ -6,6 +6,8 @@
  */
 
 #include <AK/LsanSuppressions.h>
+#include <AK/NumericLimits.h>
+#include <AK/StdLibExtras.h>
 #include <LibGfx/Font/FontDatabase.h>
 #include <LibGfx/Font/TypefaceSkia.h>
 
@@ -16,7 +18,7 @@
 #if defined(AK_OS_ANDROID)
 #    include <ports/SkFontMgr_android.h>
 #elif defined(AK_OS_WINDOWS)
-#    include <ports/SkTypeface_win.h>
+#    include <ports/SkFontMgr_empty.h>
 #else
 #    include <ports/SkFontMgr_fontconfig.h>
 #    include <ports/SkFontScanner_FreeType.h>
@@ -45,7 +47,10 @@ static SkFontMgr& font_manager()
 #if defined(AK_OS_ANDROID)
         s_font_manager = SkFontMgr_New_Android(nullptr);
 #elif defined(AK_OS_WINDOWS)
-        s_font_manager = SkFontMgr_New_DirectWrite();
+        // Windows 95 has no DirectWrite. Use Skia's FreeType-backed custom font manager, which can
+        // create typefaces from font data streams. LibGfx itself enumerates the system fonts that
+        // this manager does not know about (see FontDatabase::font_directories() and FontPlugin).
+        s_font_manager = SkFontMgr_New_Custom_Empty();
 #else
         if (!s_font_manager) {
             s_font_manager = SkFontMgr_New_FontConfig(nullptr, SkFontScanner_Make_FreeType());
@@ -80,12 +85,43 @@ ErrorOr<NonnullRefPtr<TypefaceSkia>> TypefaceSkia::load_from_buffer(AK::Readonly
     return adopt_ref(*new TypefaceSkia { make<TypefaceSkia::Impl>(skia_typeface), buffer, ttc_index });
 }
 
+#if defined(AK_OS_WINDOWS)
+// SkFontMgr_New_Custom_Empty() has no system font list, so implement the system font fallback lookup
+// (normally done by Skia's platform font manager) by scanning the typefaces LibGfx has loaded.
+static sk_sp<SkTypeface> find_fallback_typeface_for_code_point(u32 code_point, u16 weight, u16 width, u8 slope)
+{
+    sk_sp<SkTypeface> best_typeface;
+    int best_score = AK::NumericLimits<int>::max();
+
+    FontDatabase::the().for_each_typeface([&](Typeface const& typeface) {
+        if (as<TypefaceSkia>(typeface).sk_typeface()->unicharToGlyph(code_point) == 0)
+            return;
+
+        int score = AK::abs(static_cast<int>(typeface.weight()) - static_cast<int>(weight))
+            + AK::abs(static_cast<int>(typeface.width()) - static_cast<int>(width)) * 20
+            + (typeface.slope() == slope ? 0 : 500);
+
+        if (score < best_score) {
+            best_score = score;
+            best_typeface = sk_ref_sp(as<TypefaceSkia>(typeface).sk_typeface());
+        }
+    });
+
+    return best_typeface;
+}
+#endif
+
 ErrorOr<RefPtr<TypefaceSkia>> TypefaceSkia::find_typeface_for_code_point(u32 code_point, u16 weight, u16 width, u8 slope)
 {
     SkFontStyle style(weight, width, slope_to_skia_slant(slope));
 
     auto skia_typeface = font_manager().matchFamilyStyleCharacter(
         nullptr, style, nullptr, 0, code_point);
+
+#if defined(AK_OS_WINDOWS)
+    if (!skia_typeface)
+        skia_typeface = find_fallback_typeface_for_code_point(code_point, weight, width, slope);
+#endif
 
     if (!skia_typeface)
         return RefPtr<TypefaceSkia> {};
