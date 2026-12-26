@@ -81,16 +81,24 @@ ErrorOr<size_t> PosixSocketHelper::write(ReadonlyBytes buffer, int flags)
 
 ErrorOr<bool> PosixSocketHelper::can_read_without_blocking(int timeout) const
 {
-    struct pollfd pollfd = {
-        .fd = static_cast<SOCKET>(m_fd),
-        .events = POLLIN,
-        .revents = 0
-    };
+    // NOTE: WSAPoll is Vista+. Use select() instead (available on Windows 95).
+    SOCKET socket = static_cast<SOCKET>(m_fd);
+    fd_set read_fds;
+    FD_ZERO(&read_fds);
+    FD_SET(socket, &read_fds);
 
-    auto result = WSAPoll(&pollfd, 1, timeout);
+    struct timeval timeout_spec;
+    struct timeval* timeout_ptr = nullptr;
+    if (timeout >= 0) {
+        timeout_spec.tv_sec = timeout / 1000;
+        timeout_spec.tv_usec = (timeout % 1000) * 1000;
+        timeout_ptr = &timeout_spec;
+    }
+
+    int result = ::select(0, &read_fds, nullptr, nullptr, (const struct dummy_timeval*)timeout_ptr);
     if (result == SOCKET_ERROR)
         return Error::from_windows_error();
-    return result;
+    return result > 0;
 }
 
 ErrorOr<void> PosixSocketHelper::set_blocking(bool)

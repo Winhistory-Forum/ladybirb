@@ -81,7 +81,7 @@ if (BUILD_SHARED_LIBS AND NOT CMAKE_SKIP_INSTALL_RULES AND NOT "${VCPKG_INSTALLE
     )
 endif()
 
-if (WIN32)
+if (WIN32 AND CMAKE_CXX_SIMULATE_ID MATCHES "MSVC")
     # FIXME: Windows on ARM
     target_link_libraries(AK PRIVATE clang_rt.builtins-x86_64.lib)
     target_link_libraries(AK PRIVATE Bcrypt.lib)

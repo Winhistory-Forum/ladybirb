@@ -99,11 +99,8 @@ void BlockAllocator::deallocate_block(void* block)
     VERIFY(block);
 
 #if defined(AK_OS_WINDOWS)
-    DWORD ret = DiscardVirtualMemory(block, HeapBlock::BLOCK_SIZE);
-    if (ret != ERROR_SUCCESS) {
-        warnln("{}", Error::from_windows_error(ret));
-        VERIFY_NOT_REACHED();
-    }
+    // NOTE: DiscardVirtualMemory is Windows 8+. On Windows 95 just zero the block.
+    memset(block, 0, HeapBlock::BLOCK_SIZE);
 #elif defined(MADV_FREE_REUSE) && defined(MADV_FREE_REUSABLE)
     if (madvise(block, HeapBlock::BLOCK_SIZE, MADV_FREE_REUSABLE) < 0) {
         perror("madvise(MADV_FREE_REUSABLE)");

@@ -107,7 +107,7 @@ Result<T, ThreadError> Thread::join()
 
 }
 
-#ifdef AK_OS_WINDOWS
+#if defined(AK_OS_WINDOWS) && !defined(__MINGW32__)
 template<>
 struct AK::Formatter<pthread_t> : AK::Formatter<FormatString> {
     ErrorOr<void> format(FormatBuilder& builder, pthread_t const& tid)

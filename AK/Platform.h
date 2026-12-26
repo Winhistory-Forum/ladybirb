@@ -212,13 +212,13 @@
 #ifdef NO_UNIQUE_ADDRESS
 #    undef NO_UNIQUE_ADDRESS
 #endif
-#if defined(AK_OS_WINDOWS)
+#if defined(AK_OS_WINDOWS) && defined(AK_COMPILER_CLANG)
 #    define NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
 #else
 #    define NO_UNIQUE_ADDRESS [[no_unique_address]]
 #endif
 
-#if defined(AK_OS_WINDOWS)
+#if defined(AK_OS_WINDOWS) && defined(AK_COMPILER_CLANG)
 // https://learn.microsoft.com/en-us/cpp/cpp/empty-bases?view=msvc-170
 #    define AK_COMPACT_EMPTY_BASES __declspec(empty_bases)
 #else

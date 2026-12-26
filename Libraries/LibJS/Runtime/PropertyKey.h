@@ -139,7 +139,7 @@ public:
     Symbol const* as_symbol() const
     {
         VERIFY(is_symbol());
-        return reinterpret_cast<Symbol const*>(m_bits & ~3ULL);
+        return reinterpret_cast<Symbol const*>(static_cast<uintptr_t>(m_bits & ~3ULL));
     }
 
     Value to_value(VM& vm) const
@@ -196,11 +196,15 @@ private:
         Utf16FlyString m_string;
         u64 m_number;
         Symbol const* m_symbol;
-        uintptr_t m_bits;
+        u64 m_bits;
     };
 };
 
+#if defined(AK_ARCH_64_BIT)
 static_assert(sizeof(PropertyKey) == sizeof(uintptr_t));
+#else
+static_assert(sizeof(PropertyKey) == sizeof(u64));
+#endif
 
 }
 

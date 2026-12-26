@@ -17,11 +17,13 @@
 
 #ifdef AK_OS_WINDOWS
 #    include <time.h>
+#    ifndef _TIMEVAL_DEFINED // MinGW's <time.h> already defines struct timeval
 // https://learn.microsoft.com/en-us/windows/win32/api/winsock/ns-winsock-timeval
 struct timeval {
     long tv_sec { 0 };
     long tv_usec { 0 };
 };
+#    endif
 #else
 #    include <sys/time.h>
 #endif

@@ -292,7 +292,7 @@ if("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "i.86.*")
     target_link_libraries(LibJS PRIVATE atomic)
 endif()
 
-if (WIN32)
+if (WIN32 AND CMAKE_CXX_SIMULATE_ID MATCHES "MSVC")
     # FIXME: Windows on ARM
     target_link_libraries(LibJS PRIVATE clang_rt.builtins-x86_64.lib)
 else()

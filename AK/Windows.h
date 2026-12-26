@@ -62,19 +62,18 @@ inline struct SystemApi {
 
     SystemApi()
     {
-        HMODULE hBcryptprimitives = LoadLibraryW(L"bcryptprimitives.dll");
-        HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
-        VERIFY(hBcryptprimitives);
-        VERIFY(hNtdll);
-        AK_IGNORE_DIAGNOSTIC("-Wcast-function-type-mismatch",
-            NtAssociateWaitCompletionPacket = (PFN_NtAssociateWaitCompletionPacket)GetProcAddress(hNtdll, "NtAssociateWaitCompletionPacket");
-            NtCancelWaitCompletionPacket = (PFN_NtCancelWaitCompletionPacket)GetProcAddress(hNtdll, "NtCancelWaitCompletionPacket");
-            NtCreateWaitCompletionPacket = (PFN_NtCreateWaitCompletionPacket)GetProcAddress(hNtdll, "NtCreateWaitCompletionPacket");
-            ProcessPrng = (PFN_ProcessPrng)GetProcAddress(hBcryptprimitives, "ProcessPrng");)
-        VERIFY(NtAssociateWaitCompletionPacket);
-        VERIFY(NtCancelWaitCompletionPacket);
-        VERIFY(NtCreateWaitCompletionPacket);
-        VERIFY(ProcessPrng);
+        // NOTE: These are Windows 10-era APIs. On Windows 95 they are absent; leave the pointers
+        // null and let callers use their fallbacks (see AK/Random.cpp, LibCore event loop).
+        HMODULE hNtdll = GetModuleHandleA("ntdll.dll");
+        if (hNtdll) {
+            AK_IGNORE_DIAGNOSTIC("-Wcast-function-type-mismatch",
+                NtAssociateWaitCompletionPacket = (PFN_NtAssociateWaitCompletionPacket)GetProcAddress(hNtdll, "NtAssociateWaitCompletionPacket");
+                NtCancelWaitCompletionPacket = (PFN_NtCancelWaitCompletionPacket)GetProcAddress(hNtdll, "NtCancelWaitCompletionPacket");
+                NtCreateWaitCompletionPacket = (PFN_NtCreateWaitCompletionPacket)GetProcAddress(hNtdll, "NtCreateWaitCompletionPacket");)
+        }
+        HMODULE hBcryptprimitives = LoadLibraryA("bcryptprimitives.dll");
+        if (hBcryptprimitives)
+            ProcessPrng = (PFN_ProcessPrng)GetProcAddress(hBcryptprimitives, "ProcessPrng");
     }
 } g_system;
 

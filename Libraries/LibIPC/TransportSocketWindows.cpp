@@ -140,19 +140,19 @@ ErrorOr<void> TransportSocketWindows::transfer(ReadonlyBytes bytes_to_write)
             if (error.code() != EWOULDBLOCK)
                 return error;
 
-            struct pollfd pollfd = {
-                .fd = static_cast<SOCKET>(m_socket->fd().value()),
-                .events = POLLOUT,
-                .revents = 0
-            };
+            // NOTE: WSAPoll is Vista+. Use select() instead (available on Windows 95).
+            SOCKET socket = static_cast<SOCKET>(m_socket->fd().value());
+            fd_set write_fds;
+            FD_ZERO(&write_fds);
+            FD_SET(socket, &write_fds);
 
-            auto result = WSAPoll(&pollfd, 1, -1);
+            auto result = ::select(0, nullptr, &write_fds, nullptr, nullptr);
             if (result == 1)
                 continue;
             if (result == SOCKET_ERROR)
                 return Error::from_windows_error();
-            dbgln("TransportSocketWindows::transfer: Unexpected WSAPoll result {}", result);
-            return Error::from_string_literal("Unexpected WSAPoll result");
+            dbgln("TransportSocketWindows::transfer: Unexpected select result {}", result);
+            return Error::from_string_literal("Unexpected select result");
         }
 
         bytes_to_write = bytes_to_write.slice(maybe_nwritten.value());

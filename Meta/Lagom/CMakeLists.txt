@@ -61,6 +61,11 @@ find_package(Threads REQUIRED)
 # from the Ladybird import. See https://github.com/SerenityOS/serenity/issues/16847
 link_libraries(Threads::Threads)
 
+if (WIN32 AND NOT CMAKE_CXX_SIMULATE_ID MATCHES "MSVC")
+    # MSVC/clang-cl autolinks ws2_32 via #pragma comment(lib) in AK/Windows.h; GCC/MinGW ignores the pragma.
+    link_libraries(ws2_32 crypt32 advapi32)
+endif()
+
 if (ENABLE_LAGOM_CCACHE)
     include(setup_ccache)
 endif()

@@ -88,12 +88,22 @@ StackInfo::StackInfo()
     m_size = (size_t)thread_stack.ss_size;
     m_base = top_of_stack - m_size;
 #elif defined(AK_OS_WINDOWS)
+#    if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0602
     ULONG_PTR low_limit = 0;
     ULONG_PTR high_limit = 0;
     GetCurrentThreadStackLimits(&low_limit, &high_limit);
 
     m_base = static_cast<FlatPtr>(low_limit);
     m_size = static_cast<size_t>(high_limit - low_limit);
+#    else
+    // Windows 95: the TEB holds the stack bounds at FS:[0x04] (base) and FS:[0x08] (limit).
+    unsigned long stack_base = 0;
+    unsigned long stack_limit = 0;
+    __asm__ __volatile__("movl %%fs:0x04, %0" : "=r"(stack_base));
+    __asm__ __volatile__("movl %%fs:0x08, %0" : "=r"(stack_limit));
+    m_base = static_cast<FlatPtr>(stack_limit);
+    m_size = static_cast<size_t>(stack_base - stack_limit);
+#    endif
 #else
 #    pragma message "StackInfo not supported on this platform! Recursion checks and stack scans may not work properly"
     m_size = (size_t)~0;

@@ -43,8 +43,24 @@ static inline ErrorOr<void> csprng(void* const buf, size_t size)
         }
     }
 #elif defined(AK_OS_WINDOWS)
-    // Documented to always return TRUE
-    g_system.ProcessPrng((PBYTE)buf, size);
+    if (g_system.ProcessPrng) {
+        // Documented to always return TRUE
+        g_system.ProcessPrng((PBYTE)buf, size);
+    } else {
+        // Windows 95 fallback: no ProcessPrng. Seed a simple xorshift64* from the tick count,
+        // a stack address and a counter.
+        static u64 counter = 0;
+        u64 state = (u64)GetTickCount() ^ (u64)(FlatPtr)&counter ^ (++counter * 0x9E3779B97F4A7C15ULL);
+        if (state == 0)
+            state = 0x9E3779B97F4A7C15ULL;
+        auto* out = static_cast<unsigned char*>(buf);
+        for (size_t i = 0; i < size; ++i) {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            out[i] = (unsigned char)((state * 0x2545F4914F6CDD1DULL) >> 56);
+        }
+    }
 #else
     static_assert(false, "This build target doesn't have a valid CSPRNG interface specified in AK/Random.cpp.");
 #endif

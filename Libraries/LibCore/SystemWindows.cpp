@@ -23,6 +23,11 @@
 #include <AK/Windows.h>
 #include <ws2tcpip.h>
 
+// MinGW does not define MSVC's _O_OBTAIN_DIR flag; Windows 95 cannot open directory handles anyway.
+#ifndef _O_OBTAIN_DIR
+#    define _O_OBTAIN_DIR 0
+#endif
+
 namespace Core::System {
 
 int windows_socketpair(SOCKET socks[2], int make_overlapped);
@@ -399,18 +404,20 @@ ErrorOr<AddressInfoVector> getaddrinfo(char const* nodename, char const* servnam
     return AddressInfoVector { move(addresses), results };
 }
 
+static BOOL CALLBACK close_windows_for_pid_callback(HWND hwnd, LPARAM l_param)
+{
+    DWORD window_pid = 0;
+    GetWindowThreadProcessId(hwnd, &window_pid);
+    if (window_pid == static_cast<DWORD>(l_param)) {
+        PostMessage(hwnd, WM_CLOSE, 0, 0);
+    }
+    return TRUE;
+}
+
 ErrorOr<void> kill(pid_t pid, int signal)
 {
     if (signal == SIGTERM) {
-        if (!EnumWindows([](HWND hwnd, LPARAM l_param) -> BOOL {
-                DWORD window_pid = 0;
-                GetWindowThreadProcessId(hwnd, &window_pid);
-                if (window_pid == static_cast<DWORD>(l_param)) {
-                    PostMessage(hwnd, WM_CLOSE, 0, 0);
-                }
-                return TRUE;
-            },
-                pid))
+        if (!EnumWindows(close_windows_for_pid_callback, pid))
             return Error::from_windows_error();
     } else {
         return Error::from_string_literal("Unsupported signal value");
