@@ -36,8 +36,10 @@ function(lagom_subsystem_windows target_name)
     if(WIN32)
         set_target_properties(${target_name} PROPERTIES
             WIN32_EXECUTABLE TRUE
-            LINK_FLAGS "/ENTRY:mainCRTStartup"
         )
+        if(MSVC)
+            set_property(TARGET ${target_name} APPEND_STRING PROPERTY LINK_FLAGS " /ENTRY:mainCRTStartup")
+        endif()
     endif()
 endfunction()
 

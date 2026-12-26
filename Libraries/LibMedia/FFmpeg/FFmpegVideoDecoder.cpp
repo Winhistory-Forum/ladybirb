@@ -236,8 +236,8 @@ DecoderErrorOr<NonnullOwnPtr<VideoFrame>> FFmpegVideoDecoder::get_decoded_frame(
 
         auto yuv_data = DECODER_TRY_ALLOC(Gfx::YUVData::create(gfx_size, bit_depth, subsampling, cicp));
 
-        auto y_plane_size = size.to_type<size_t>();
-        auto uv_plane_size = subsampling.subsampled_size(size).to_type<size_t>();
+        auto y_plane_size = Gfx::Size<size_t> { size.width(), size.height() };
+        auto uv_plane_size = Gfx::Size<size_t> { subsampling.subsampled_size(size).width(), subsampling.subsampled_size(size).height() };
 
         Bytes buffers[] = { yuv_data->y_data(), yuv_data->u_data(), yuv_data->v_data() };
         Gfx::Size<size_t> plane_sizes[] = { y_plane_size, uv_plane_size, uv_plane_size };
