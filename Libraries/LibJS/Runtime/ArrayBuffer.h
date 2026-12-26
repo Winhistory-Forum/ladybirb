@@ -219,7 +219,7 @@ static Value raw_bytes_to_numeric(VM& vm, Bytes raw_value, bool is_little_endian
     }
 
     // 4. If type is Float32, then
-    if constexpr (IsSame<UnderlyingBufferDataType, float>) {
+    else if constexpr (IsSame<UnderlyingBufferDataType, float>) {
         // a. Let value be the byte elements of rawBytes concatenated and interpreted as a little-endian bit string encoding of an IEEE 754-2019 binary32 value.
         float value;
         raw_value.copy_to({ &value, sizeof(float) });
@@ -233,7 +233,7 @@ static Value raw_bytes_to_numeric(VM& vm, Bytes raw_value, bool is_little_endian
     }
 
     // 5. If type is Float64, then
-    if constexpr (IsSame<UnderlyingBufferDataType, double>) {
+    else if constexpr (IsSame<UnderlyingBufferDataType, double>) {
         // a. Let value be the byte elements of rawBytes concatenated and interpreted as a little-endian bit string encoding of an IEEE 754-2019 binary64 value.
         double value;
         raw_value.copy_to({ &value, sizeof(double) });
@@ -246,32 +246,33 @@ static Value raw_bytes_to_numeric(VM& vm, Bytes raw_value, bool is_little_endian
         return Value(value);
     }
 
-    // NOTE: Not in spec, sanity check for steps below.
-    if constexpr (!IsIntegral<UnderlyingBufferDataType>)
-        VERIFY_NOT_REACHED();
-
-    // 6. If IsUnsignedElementType(type) is true, then
-    //     a. Let intValue be the byte elements of rawBytes concatenated and interpreted as a bit string encoding of an unsigned little-endian binary number.
-    // 7. Else,
-    //     a. Let intValue be the byte elements of rawBytes concatenated and interpreted as a bit string encoding of a binary little-endian two's complement number of bit length elementSize × 8.
-    //
-    // NOTE: The signed/unsigned logic above is implemented in step 7 by the IsSigned<> check, and in step 8 by JS::Value constructor overloads.
-    UnderlyingBufferDataType int_value = 0;
-    raw_value.copy_to({ &int_value, sizeof(UnderlyingBufferDataType) });
-
-    // 8. If IsBigIntElementType(type) is true, return the BigInt value that corresponds to intValue.
-    if constexpr (sizeof(UnderlyingBufferDataType) == 8) {
-        if constexpr (IsSigned<UnderlyingBufferDataType>) {
-            static_assert(IsSame<UnderlyingBufferDataType, i64>);
-            return BigInt::create(vm, Crypto::SignedBigInteger { int_value });
-        } else {
-            static_assert(IsOneOf<UnderlyingBufferDataType, u64, double>);
-            return BigInt::create(vm, Crypto::SignedBigInteger { Crypto::UnsignedBigInteger { int_value } });
-        }
-    }
-    // 9. Otherwise, return the Number value that corresponds to intValue.
+    // 6-9. Integral element types.
     else {
-        return Value(int_value);
+        static_assert(IsIntegral<UnderlyingBufferDataType>);
+
+        // 6. If IsUnsignedElementType(type) is true, then
+        //     a. Let intValue be the byte elements of rawBytes concatenated and interpreted as a bit string encoding of an unsigned little-endian binary number.
+        // 7. Else,
+        //     a. Let intValue be the byte elements of rawBytes concatenated and interpreted as a bit string encoding of a binary little-endian two's complement number of bit length elementSize × 8.
+        //
+        // NOTE: The signed/unsigned logic above is implemented in step 7 by the IsSigned<> check, and in step 8 by JS::Value constructor overloads.
+        UnderlyingBufferDataType int_value = 0;
+        raw_value.copy_to({ &int_value, sizeof(UnderlyingBufferDataType) });
+
+        // 8. If IsBigIntElementType(type) is true, return the BigInt value that corresponds to intValue.
+        if constexpr (sizeof(UnderlyingBufferDataType) == 8) {
+            if constexpr (IsSigned<UnderlyingBufferDataType>) {
+                static_assert(IsSame<UnderlyingBufferDataType, i64>);
+                return BigInt::create(vm, Crypto::SignedBigInteger { int_value });
+            } else {
+                static_assert(IsOneOf<UnderlyingBufferDataType, u64, double>);
+                return BigInt::create(vm, Crypto::SignedBigInteger { Crypto::UnsignedBigInteger { int_value } });
+            }
+        }
+        // 9. Otherwise, return the Number value that corresponds to intValue.
+        else {
+            return Value(int_value);
+        }
     }
 }
 
@@ -340,55 +341,53 @@ static void numeric_to_raw_bytes(VM& vm, Value value, bool is_little_endian, Byt
         ReadonlyBytes { &raw_value, sizeof(f16) }.copy_to(raw_bytes);
         flip_if_needed();
         return;
-    }
-    if constexpr (IsSame<UnderlyingBufferDataType, float>) {
+    } else if constexpr (IsSame<UnderlyingBufferDataType, float>) {
         float raw_value = MUST(value.to_double(vm));
         ReadonlyBytes { &raw_value, sizeof(float) }.copy_to(raw_bytes);
         flip_if_needed();
         return;
-    }
-    if constexpr (IsSame<UnderlyingBufferDataType, double>) {
+    } else if constexpr (IsSame<UnderlyingBufferDataType, double>) {
         double raw_value = MUST(value.to_double(vm));
         ReadonlyBytes { &raw_value, sizeof(double) }.copy_to(raw_bytes);
         flip_if_needed();
         return;
-    }
-    if constexpr (!IsIntegral<UnderlyingBufferDataType>)
-        VERIFY_NOT_REACHED();
-    if constexpr (sizeof(UnderlyingBufferDataType) == 8) {
-        UnderlyingBufferDataType int_value;
-
-        if constexpr (IsSigned<UnderlyingBufferDataType>)
-            int_value = MUST(value.to_bigint_int64(vm));
-        else
-            int_value = MUST(value.to_bigint_uint64(vm));
-
-        ReadonlyBytes { &int_value, sizeof(UnderlyingBufferDataType) }.copy_to(raw_bytes);
-        flip_if_needed();
-        return;
     } else {
-        UnderlyingBufferDataType int_value;
-        if constexpr (IsSigned<UnderlyingBufferDataType>) {
-            if constexpr (sizeof(UnderlyingBufferDataType) == 4)
-                int_value = MUST(value.to_i32(vm));
-            else if constexpr (sizeof(UnderlyingBufferDataType) == 2)
-                int_value = MUST(value.to_i16(vm));
+        static_assert(IsIntegral<UnderlyingBufferDataType>);
+        if constexpr (sizeof(UnderlyingBufferDataType) == 8) {
+            UnderlyingBufferDataType int_value;
+
+            if constexpr (IsSigned<UnderlyingBufferDataType>)
+                int_value = MUST(value.to_bigint_int64(vm));
             else
-                int_value = MUST(value.to_i8(vm));
-        } else {
-            if constexpr (sizeof(UnderlyingBufferDataType) == 4)
-                int_value = MUST(value.to_u32(vm));
-            else if constexpr (sizeof(UnderlyingBufferDataType) == 2)
-                int_value = MUST(value.to_u16(vm));
-            else if constexpr (!IsSame<T, ClampedU8>)
-                int_value = MUST(value.to_u8(vm));
-            else
-                int_value = MUST(value.to_u8_clamp(vm));
-        }
-        ReadonlyBytes { &int_value, sizeof(UnderlyingBufferDataType) }.copy_to(raw_bytes);
-        if constexpr (sizeof(UnderlyingBufferDataType) % 2 == 0)
+                int_value = MUST(value.to_bigint_uint64(vm));
+
+            ReadonlyBytes { &int_value, sizeof(UnderlyingBufferDataType) }.copy_to(raw_bytes);
             flip_if_needed();
-        return;
+            return;
+        } else {
+            UnderlyingBufferDataType int_value;
+            if constexpr (IsSigned<UnderlyingBufferDataType>) {
+                if constexpr (sizeof(UnderlyingBufferDataType) == 4)
+                    int_value = MUST(value.to_i32(vm));
+                else if constexpr (sizeof(UnderlyingBufferDataType) == 2)
+                    int_value = MUST(value.to_i16(vm));
+                else
+                    int_value = MUST(value.to_i8(vm));
+            } else {
+                if constexpr (sizeof(UnderlyingBufferDataType) == 4)
+                    int_value = MUST(value.to_u32(vm));
+                else if constexpr (sizeof(UnderlyingBufferDataType) == 2)
+                    int_value = MUST(value.to_u16(vm));
+                else if constexpr (!IsSame<T, ClampedU8>)
+                    int_value = MUST(value.to_u8(vm));
+                else
+                    int_value = MUST(value.to_u8_clamp(vm));
+            }
+            ReadonlyBytes { &int_value, sizeof(UnderlyingBufferDataType) }.copy_to(raw_bytes);
+            if constexpr (sizeof(UnderlyingBufferDataType) % 2 == 0)
+                flip_if_needed();
+            return;
+        }
     }
 }
 

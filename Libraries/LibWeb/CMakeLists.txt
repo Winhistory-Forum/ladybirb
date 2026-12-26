@@ -1206,6 +1206,13 @@ ladybird_lib(LibWeb web EXPLICIT_SYMBOL_EXPORT)
 
 find_package(LibXml2 REQUIRED)
 
+# libxml2 is linked statically in the Windows 95 i686 build; its headers declare imported
+# functions with __declspec(dllimport) unless LIBXML_STATIC is defined (libxml-2.0.pc does
+# the same for static builds).
+if (WIN32 AND LIBXML2_LIBRARY MATCHES "\\.a$")
+    set_source_files_properties(XPath/XPath.cpp PROPERTIES COMPILE_DEFINITIONS LIBXML_STATIC)
+endif()
+
 target_link_libraries(LibWeb PRIVATE LibCore LibCompress LibCrypto LibJS LibHTTP LibGfx LibIPC LibRegex LibSyntax LibTextCodec LibUnicode LibMedia LibWasm LibXML LibIDL LibURL LibTLS LibRequests LibGC LibThreading skia ${ANGLE_TARGETS} SDL3::SDL3 LibXml2::LibXml2)
 
 # FIXME: https://github.com/microsoft/vcpkg/issues/42324

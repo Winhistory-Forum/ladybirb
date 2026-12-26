@@ -17,8 +17,124 @@ using i32 = __INT32_TYPE__;
 using i16 = __INT16_TYPE__;
 using i8 = __INT8_TYPE__;
 
+// 16-bit floating point (IEEE 754 binary16).
+//
+// GCC only supports _Float16 on i386 when SSE2 is enabled (the type's ABI uses XMM registers).
+// Windows 95 never sets CR4.OSFXSR, so any SSE instruction faults with #UD regardless of the CPU;
+// builds for it must use -mno-sse -mno-sse2. On such targets we fall back to a small software
+// binary16 type that stores the raw 16 bits and converts to/from double (round to nearest even).
+#if defined(__FLT16_MANT_DIG__) && (!defined(__i386__) || defined(__SSE2__))
 using f16 = _Float16;
 static_assert(__FLT16_MANT_DIG__ == 11 && __FLT16_MAX_EXP__ == 16);
+#else
+#    define AK_SOFTWARE_FLOAT16 1
+class f16 {
+public:
+    constexpr f16() = default;
+    constexpr explicit f16(float value)
+        : m_bits(round_to_bits(static_cast<double>(value)))
+    {
+    }
+    constexpr explicit f16(double value)
+        : m_bits(round_to_bits(value))
+    {
+    }
+
+    static constexpr f16 from_bits(u16 bits)
+    {
+        f16 value;
+        value.m_bits = bits;
+        return value;
+    }
+
+    constexpr u16 bits() const { return m_bits; }
+
+    constexpr double to_double() const
+    {
+        u16 const raw = m_bits;
+        u64 const sign = (raw & 0x8000u) ? (1ull << 63) : 0ull;
+        u32 const exponent = (raw >> 10) & 0x1Fu;
+        u32 mantissa = raw & 0x3FFu;
+
+        u64 result = 0;
+        if (exponent == 0) {
+            if (mantissa == 0) {
+                // +/-0
+                result = sign;
+            } else {
+                // Subnormal: value = mantissa * 2^-24. Normalize to a binary64 normal.
+                int e = -14;
+                while ((mantissa & 0x400u) == 0) {
+                    mantissa <<= 1;
+                    --e;
+                }
+                mantissa &= 0x3FFu;
+                result = sign | (static_cast<u64>(e + 1023) << 52) | (static_cast<u64>(mantissa) << 42);
+            }
+        } else if (exponent == 31) {
+            // Infinity or quiet NaN (any NaN payload collapses into the canonical quiet NaN).
+            result = sign | (0x7FFull << 52) | (mantissa != 0 ? (1ull << 51) : 0ull);
+        } else {
+            result = sign | (static_cast<u64>(exponent - 15 + 1023) << 52) | (static_cast<u64>(mantissa) << 42);
+        }
+        return __builtin_bit_cast(double, result);
+    }
+
+    constexpr float to_float() const { return static_cast<float>(to_double()); }
+
+    constexpr explicit operator double() const { return to_double(); }
+    constexpr explicit operator float() const { return to_float(); }
+
+private:
+    // Convert a binary64 value to the nearest binary16 value (ties to even), as ECMAScript requires.
+    static constexpr u16 round_to_bits(double value)
+    {
+        u64 const raw = __builtin_bit_cast(u64, value);
+        u16 const sign = (raw >> 63) ? 0x8000u : 0u;
+        u32 const exponent = static_cast<u32>((raw >> 52) & 0x7FFu);
+        u64 const fraction = raw & ((1ull << 52) - 1);
+
+        if (exponent == 0x7FFu) // Infinity or NaN
+            return static_cast<u16>(sign | 0x7C00u | (fraction != 0 ? 0x200u : 0u));
+        if (exponent == 0) // +/-0, or a binary64 subnormal: far below the smallest binary16 value
+            return sign;
+
+        int e = static_cast<int>(exponent) - 1023;
+        if (e > 15)
+            return static_cast<u16>(sign | 0x7C00u);
+
+        // The binary64 significand (implicit leading one included) is value = significand * 2^(e - 52).
+        u64 const significand = fraction | (1ull << 52);
+
+        // Normal results keep 11 significand bits, i.e. units of 2^(e - 10): shift right by 42.
+        // Subnormal results (e < -14) are in units of 2^-24: shift right by 28 - e.
+        int const shift = e >= -14 ? 42 : 28 - e;
+        if (shift >= 54) // Strictly below half of the smallest subnormal: rounds to zero.
+            return sign;
+
+        u64 const half = 1ull << (shift - 1);
+        u64 const remainder = significand & ((1ull << shift) - 1);
+        u64 q = significand >> shift;
+        if (remainder > half || (remainder == half && (q & 1) != 0))
+            ++q;
+
+        if (e >= -14) {
+            if (q == 2048) { // Rounding carried into the next binade.
+                q = 1024;
+                ++e;
+            }
+            if (e > 15)
+                return static_cast<u16>(sign | 0x7C00u);
+            return static_cast<u16>(sign | (static_cast<u16>(e + 15) << 10) | static_cast<u16>(q & 0x3FFu));
+        }
+        if (q >= 1024) // Rounded up to the smallest normal value.
+            return static_cast<u16>(sign | 0x0400u);
+        return static_cast<u16>(sign | static_cast<u16>(q));
+    }
+
+    u16 m_bits { 0 };
+};
+#endif
 
 using f32 = float;
 static_assert(__FLT_MANT_DIG__ == 24 && __FLT_MAX_EXP__ == 128);
