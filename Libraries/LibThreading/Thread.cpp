@@ -74,11 +74,7 @@ void Thread::start()
     // Set this first so that the other thread starts out seeing m_state == Running.
     m_state = Threading::ThreadState::Running;
 
-    int rc = pthread_create(
-        &m_tid,
-        // FIXME: Use pthread_attr_t to start a thread detached if that was requested by the user before the call to start().
-        nullptr,
-        [](void* arg) -> void* {
+    auto thread_entry = [](void* arg) -> void* {
             auto self = adopt_ref(*static_cast<Thread*>(arg));
 
             {
@@ -112,16 +108,34 @@ void Thread::start()
                 }
             }
 
-            return reinterpret_cast<void*>(exit_code);
-        },
-        &NonnullRefPtr(*this).leak_ref());
+        return reinterpret_cast<void*>(exit_code);
+    };
+
+    // FIXME: Use pthread_attr_t to start a thread detached if that was requested by the user before the call to start().
+    auto* thread_argument = &NonnullRefPtr(*this).leak_ref();
+    int rc = pthread_create(&m_tid, nullptr, thread_entry, thread_argument);
+
+#if defined(AK_OS_WINDOWS)
+    // Windows 95 can refuse to create a thread while the system is momentarily out of memory
+    // (CreateThread fails with ERROR_NOT_ENOUGH_MEMORY, so pthread_create returns EAGAIN).
+    // Trim our working set, give the memory manager a moment to page something out, and retry.
+    for (int attempt = 0; rc != 0 && attempt < 30; ++attempt) {
+        ::Sleep(100);
+        ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+        rc = pthread_create(&m_tid, nullptr, thread_entry, thread_argument);
+    }
+#endif
 
     if (rc != 0) {
 #if defined(AK_OS_WINDOWS)
         MEMORYSTATUS memory_status = {};
         memory_status.dwLength = sizeof(memory_status);
         GlobalMemoryStatus(&memory_status);
-        dbgln("Threading::Thread::start: pthread_create('{}') failed: rc={} GetLastError={} memory load={}% avail={}MB", m_thread_name, rc, (unsigned)GetLastError(), (unsigned)memory_status.dwMemoryLoad, (unsigned)(memory_status.dwAvailPhys / (1024 * 1024)));
+        dbgln("Threading::Thread::start: pthread_create('{}') failed: rc={} GetLastError={} memory load={}% avail phys={}MB page file free={}MB/{}MB avail virtual={}MB",
+            m_thread_name, rc, (unsigned)GetLastError(), (unsigned)memory_status.dwMemoryLoad,
+            (unsigned)(memory_status.dwAvailPhys / (1024 * 1024)),
+            (unsigned)(memory_status.dwAvailPageFile / (1024 * 1024)), (unsigned)(memory_status.dwTotalPageFile / (1024 * 1024)),
+            (unsigned)(memory_status.dwAvailVirtual / (1024 * 1024)));
 #else
         dbgln("Threading::Thread::start: pthread_create('{}') failed: rc={}", m_thread_name, rc);
 #endif
