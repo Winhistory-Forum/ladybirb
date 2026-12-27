@@ -540,6 +540,13 @@ void Request::handle_fetch_state()
     set_option(CURLOPT_PIPEWAIT, 1L);
     set_option(CURLOPT_ALTSVC, m_alt_svc_cache_path.characters());
 
+#if defined(AK_OS_WIN95)
+    // OpenSSL 3.6's default TLS 1.3 group list starts with X25519MLKEM768 (post-quantum hybrid).
+    // On a slow i586 (e.g. Pentium 133) that is far too much work for every handshake; restrict
+    // to classic EC groups.
+    set_option(CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384");
+#endif
+
     set_option(CURLOPT_CUSTOMREQUEST, m_method.characters());
     set_option(CURLOPT_FOLLOWLOCATION, 0);
     if constexpr (CURL_DEBUG) {
