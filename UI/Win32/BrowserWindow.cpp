@@ -9,6 +9,7 @@
 #include <AK/Format.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf16String.h>
+#include <LibCore/EventLoop.h>
 #include <LibGfx/Color.h>
 #include <LibURL/URL.h>
 #include <LibWeb/HTML/ColorPickerUpdateState.h>
@@ -563,20 +564,27 @@ void BrowserWindow::close_tab(size_t index)
     if (index >= m_tabs.size())
         return;
 
-    m_tabs.remove(index);
+    // This can be called from the tab's own WebContentView::on_close callback (WebContent asked us
+    // to close the page). Destroying the Tab inside the callback would destroy the AK::Function that
+    // is currently being called, which VERIFYs (may_defer || !called_from_inside_function).
+    // Take the tab out now and destroy it from a deferred invocation instead.
+    auto closed_tab = m_tabs.take(index);
 
     if (m_tabs.is_empty()) {
         if (m_hwnd)
             DestroyWindow(m_hwnd);
-        return;
+    } else {
+        if (index < m_current_tab)
+            --m_current_tab;
+        if (m_current_tab >= m_tabs.size())
+            m_current_tab = m_tabs.size() - 1;
+
+        select_tab(m_current_tab);
     }
 
-    if (index < m_current_tab)
-        --m_current_tab;
-    if (m_current_tab >= m_tabs.size())
-        m_current_tab = m_tabs.size() - 1;
-
-    select_tab(m_current_tab);
+    Core::deferred_invoke([closed_tab = move(closed_tab)]() mutable {
+        closed_tab.clear();
+    });
 }
 
 void BrowserWindow::request_to_close_tab(size_t index)
