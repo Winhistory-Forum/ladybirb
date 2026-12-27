@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibCore/System.h>
 #include <LibWeb/Bindings/PrincipalHostDefined.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/HTML/MessagePort.h>
@@ -51,6 +52,14 @@ void WorkerAgentParent::initialize(JS::Realm& realm)
     auto transport = make<IPC::Transport>(move(worker_socket));
 
     m_worker_ipc = make_ref_counted<WebWorkerClient>(move(transport));
+#if defined(AK_OS_WINDOWS)
+    // Windows has no SCM_RIGHTS: sockets are handed over with DuplicateHandle() into the peer process,
+    // so both ends must know each other's pid before any handle-carrying message (the start_worker
+    // message below carries the MessagePort socket) can be transferred. This is the same InitTransport
+    // handshake that the browser and the other services do when their connections are set up.
+    auto response = m_worker_ipc->send_sync<Messages::WebWorkerServer::InitTransport>(Core::System::getpid());
+    m_worker_ipc->transport().set_peer_pid(response->peer_pid());
+#endif
     setup_worker_ipc_callbacks(realm);
 
     auto serialized_outside_settings = m_outside_settings->serialize();

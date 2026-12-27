@@ -5,6 +5,7 @@
  */
 
 #include <LibCore/EventLoop.h>
+#include <LibCore/System.h>
 #include <WebWorker/ConnectionFromClient.h>
 #include <WebWorker/PageHost.h>
 #include <WebWorker/WorkerHost.h>
@@ -26,6 +27,15 @@ void ConnectionFromClient::die()
     // FIXME: When handling multiple workers in the same process,
     //     this logic needs to be smarter (only when all workers are dead, etc).
     Core::EventLoop::current().quit(0);
+}
+
+Messages::WebWorkerServer::InitTransportResponse ConnectionFromClient::init_transport([[maybe_unused]] int peer_pid)
+{
+#ifdef AK_OS_WINDOWS
+    m_transport->set_peer_pid(peer_pid);
+    return Core::System::getpid();
+#endif
+    VERIFY_NOT_REACHED();
 }
 
 void ConnectionFromClient::request_file(Web::FileRequest request)
