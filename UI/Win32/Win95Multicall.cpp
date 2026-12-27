@@ -132,12 +132,25 @@ int win95_ladybird_main(int argc, char** argv)
 
     windows_shutdown();
 
+    int exit_code = 0;
     if (result.is_error()) {
         auto error = result.release_error();
         warnln("\033[31;1mRuntime error\033[0m: {}", error);
-        return Main::return_code_for_errors();
+        exit_code = Main::return_code_for_errors();
+    } else {
+        exit_code = result.value();
     }
-    return result.value();
+
+#if defined(AK_OS_WIN95)
+    // Returning through the launcher's C runtime exit path (and then Windows 95's DLL detach and
+    // thread teardown) faults on Windows 95 (seen as an invalid page fault right after this call
+    // returns from the launcher; also the cause of the old Alt+F4/File->Exit crash). End the
+    // process directly instead of unwinding through a teardown that Win95 does not survive.
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
+    VERIFY_NOT_REACHED();
+#else
+    return exit_code;
+#endif
 }
 
 #endif
