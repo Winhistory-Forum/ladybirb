@@ -82,9 +82,17 @@ void platform_init(Optional<ByteString> ladybird_binary_path)
 #ifdef AK_OS_MACOS
         return LexicalPath(app_dir).parent().append("Resources"sv).string();
 #else
+        // Windows 95 port: also accept a flat layout where share/Lagom sits directly next
+        // to the executable, in addition to the classic <prefix>/bin + <prefix>/share/Lagom.
+        auto flat_candidate = LexicalPath(app_dir).append("share/Lagom"sv);
+        if (FileSystem::is_directory(flat_candidate.string()))
+            return flat_candidate.string();
         return find_prefix(LexicalPath(app_dir)).append("share/Lagom"sv).string();
 #endif
     }();
+
+    if (!FileSystem::is_directory(s_ladybird_resource_root))
+        dbgln("Resource root '{}' does not exist; the browser resources (share/Lagom) are missing.", s_ladybird_resource_root);
 
     Core::ResourceImplementation::install(make<Core::ResourceImplementationFile>(MUST(String::from_byte_string(s_ladybird_resource_root))));
 }
