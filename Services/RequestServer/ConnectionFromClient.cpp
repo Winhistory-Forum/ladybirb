@@ -361,7 +361,7 @@ void ConnectionFromClient::remove_cache_entries_accessed_since(UnixDateTime sinc
 
 void ConnectionFromClient::websocket_connect(u64 websocket_id, URL::URL url, ByteString origin, Vector<ByteString> protocols, Vector<ByteString> extensions, Vector<HTTP::Header> additional_request_headers)
 {
-    auto host = url.serialized_host().to_byte_string();
+    auto host = host_for_dns_lookup(url);
 
     m_resolver->dns.lookup(host, DNS::Messages::Class::IN, { DNS::Messages::ResourceType::A, DNS::Messages::ResourceType::AAAA })
         ->when_rejected([this, websocket_id](auto const& error) {

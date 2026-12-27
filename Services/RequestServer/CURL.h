@@ -21,9 +21,17 @@
 
 #include <curl/curl.h>
 
+namespace URL {
+class URL;
+}
+
 namespace RequestServer {
 
 ByteString build_curl_resolve_list(DNS::LookupResult const& dns_result, StringView host, u16 port);
+
+// The URL's host as a DNS lookup expects it: IPv6 literals without the brackets that URL serialization adds
+// (e.g. "::1" rather than "[::1]").
+ByteString host_for_dns_lookup(URL::URL const& url);
 Requests::NetworkError curl_code_to_network_error(int code);
 
 // A curl blob wrapping the CA certificate bundle compiled into RequestServer. Used as the default when no

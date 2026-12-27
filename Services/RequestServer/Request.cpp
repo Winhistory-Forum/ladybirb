@@ -432,7 +432,7 @@ void Request::handle_serve_substitution_state()
 
 void Request::handle_dns_lookup_state()
 {
-    auto host = m_url.serialized_host().to_byte_string();
+    auto host = host_for_dns_lookup(m_url);
     auto const& dns_info = DNSInfo::the();
 
     m_resolver->dns.lookup(host, DNS::Messages::Class::IN, { DNS::Messages::ResourceType::A, DNS::Messages::ResourceType::AAAA }, { .validate_dnssec_locally = dns_info.validate_dnssec_locally })

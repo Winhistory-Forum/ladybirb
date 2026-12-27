@@ -6,10 +6,19 @@
  */
 
 #include <AK/Enumerate.h>
+#include <AK/IPv6Address.h>
+#include <LibURL/URL.h>
 #include <RequestServer/CURL.h>
 #include <RequestServer/Resolver.h>
 
 namespace RequestServer {
+
+ByteString host_for_dns_lookup(URL::URL const& url)
+{
+    if (auto const& host = url.host(); host.has_value() && host->has<IPv6Address>())
+        return MUST(host->get<IPv6Address>().to_string()).to_byte_string();
+    return url.serialized_host().to_byte_string();
+}
 
 ByteString build_curl_resolve_list(DNS::LookupResult const& dns_result, StringView host, u16 port)
 {
