@@ -242,6 +242,12 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     if (debug_process_type == ProcessType::WebContent)
         disable_site_isolation = true;
 
+#if defined(AK_OS_WIN95)
+    // Win95 has very little RAM and no job objects / sandboxing; keep one WebContent process for all
+    // navigations. (Also avoids the WebContent-at-exit crash seen after a cross-site process swap.)
+    disable_site_isolation = true;
+#endif
+
     m_browser_options = {
         .urls = sanitize_urls(raw_urls, m_settings.new_tab_page_url()),
         .raw_urls = move(raw_urls),
