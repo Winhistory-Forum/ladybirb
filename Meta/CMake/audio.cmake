@@ -12,7 +12,11 @@ elseif (NOT WIN32)
         set(LADYBIRD_AUDIO_BACKEND "PULSE")
         return()
     endif()
-else()
+elseif (CMAKE_SYSTEM_VERSION VERSION_GREATER_EQUAL 6.0)
+    # WASAPI is Vista+ (it needs avrt.dll and the MMDevice API), so it is only picked for
+    # Windows targets that can actually have it. Older targets -- e.g. the Windows 95 port,
+    # whose toolchain sets CMAKE_SYSTEM_VERSION to 4.0 -- fall through to LibMedia's null
+    # PlaybackStream in Audio/PlaybackStream.cpp.
     set(LADYBIRD_AUDIO_BACKEND "WASAPI")
     return()
 endif()

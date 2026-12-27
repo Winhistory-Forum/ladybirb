@@ -63,6 +63,12 @@ struct ThreadData {
         }
         wake_read = sv[0];
         wake_write = sv[1];
+
+        // Both ends are used with non-blocking semantics: pump() drains wake_read until it would
+        // block, and wake() must never block a thread that just wants to poke the event loop.
+        u_long enabled = 1;
+        (void)::ioctlsocket(static_cast<SOCKET>(wake_read), FIONBIO, &enabled);
+        (void)::ioctlsocket(static_cast<SOCKET>(wake_write), FIONBIO, &enabled);
     }
 
     HashMap<intptr_t, NonnullOwnPtr<TimerEntry>> timers;

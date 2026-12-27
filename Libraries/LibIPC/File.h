@@ -39,6 +39,10 @@ private:
     explicit File(int fd);
 
     mutable int m_fd { -1 };
+    // Windows 95: set by clear_close_on_exec() when this handle is an inheritable duplicate that is
+    // handed to a child process. Windows 95 requires the parent to keep that copy open while the
+    // child uses it (KB Q150523), so the File gives up ownership of it.
+    mutable bool m_keep_open { false };
 };
 
 }

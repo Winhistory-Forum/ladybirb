@@ -60,8 +60,7 @@ bool LocalServer::listen(ByteString const& address)
     m_fd = MUST(Core::System::socket(AF_LOCAL, SOCK_STREAM, 0));
     int option = 1;
     MUST(Core::System::ioctl(m_fd, FIONBIO, &option));
-    auto const ret = SetHandleInformation(to_handle(m_fd), HANDLE_FLAG_INHERIT, 0);
-    VERIFY(ret != 0);
+    MUST(Core::System::set_close_on_exec(m_fd, true));
 
     auto socket_address = SocketAddress::local(address);
     auto un_optional = socket_address.to_sockaddr_un();

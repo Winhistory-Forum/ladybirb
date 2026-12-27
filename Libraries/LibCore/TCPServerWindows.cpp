@@ -25,8 +25,7 @@ ErrorOr<NonnullRefPtr<TCPServer>> TCPServer::try_create()
     int option = 1;
     TRY(Core::System::ioctl(fd, FIONBIO, &option));
     TRY(Core::System::setsockopt(fd, SOL_SOCKET, SO_OOBINLINE, &option, sizeof(option)));
-    if (SetHandleInformation(to_handle(fd), HANDLE_FLAG_INHERIT, 0) == 0)
-        return Error::from_windows_error();
+    TRY(Core::System::set_close_on_exec(fd, true));
     close_fd.disarm();
     return adopt_nonnull_ref_or_enomem(new (nothrow) TCPServer(fd));
 }

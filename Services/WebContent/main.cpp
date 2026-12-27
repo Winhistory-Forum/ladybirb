@@ -67,7 +67,13 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 #if defined(AK_OS_WINDOWS)
     // NOTE: We need this here otherwise SDL inits COM in the APARTMENTTHREADED model which we don't want as we need to
     // make calls across threads which would otherwise have a high overhead. It is safe for all the objects we use.
+#    if defined(AK_OS_WIN95)
+    // NOTE: Windows 95's ole32.dll only exports CoInitialize (CoInitializeEx came with DCOM95) and only
+    // has a single-threaded apartment. SDL3 is patched to call CoInitialize for the same reason.
+    HRESULT hr = CoInitialize(nullptr);
+#    else
     HRESULT hr = CoInitializeEx(0, COINIT_MULTITHREADED);
+#    endif
     VERIFY(SUCCEEDED(hr));
     ScopeGuard uninitialize_com = []() { CoUninitialize(); };
 #endif

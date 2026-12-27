@@ -56,8 +56,12 @@ ErrorOr<NonnullOwnPtr<Core::LocalSocket>> take_over_socket_from_system_server(By
     }
 
     // Sanity check: it has to be a socket.
+#if !defined(AK_OS_WIN95)
+    // On Windows 95 the handle has not been registered as a socket yet (it is registered by
+    // LocalSocket::adopt_fd below), so is_socket() cannot be used as a sanity check here.
     if (!System::is_socket(fd))
         return Error::from_string_literal("The fd or handle we got from SystemServer is not a socket");
+#endif
 
     auto socket = TRY(Core::LocalSocket::adopt_fd(fd));
     // It had to be !CLOEXEC for obvious reasons, but we

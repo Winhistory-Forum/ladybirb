@@ -44,10 +44,18 @@ ErrorOr<Process::ProcessAndIPCTransport> Process::spawn_and_connect_to_process(C
     ArmedScopeGuard guard_fd_0 { [&] { MUST(Core::System::close(socket_fds[0])); } };
     ArmedScopeGuard guard_fd_1 { [&] { MUST(Core::System::close(socket_fds[1])); } };
 
-    // Note: Core::System::socketpair creates inheritable sockets both on Linux and Windows unless SOCK_CLOEXEC is specified.
+    // Note: Core::System::socketpair creates inheritable sockets both on Linux and (non-Win95) Windows unless SOCK_CLOEXEC is specified.
     TRY(Core::System::set_close_on_exec(socket_fds[0], true));
 
+#if defined(AK_OS_WIN95)
+    // Windows 95 socket handles are not inheritable when created (KB Q150523); hand the child an
+    // inheritable duplicate instead. The duplicate has to stay open in the browser for as long as
+    // the child lives, so it is intentionally leaked here.
+    auto child_end = TRY(Core::System::duplicate_handle_for_child(socket_fds[1]));
+    auto takeover_string = MUST(String::formatted("{}:{}", options.name, child_end));
+#else
     auto takeover_string = MUST(String::formatted("{}:{}", options.name, socket_fds[1]));
+#endif
     TRY(Core::Environment::set("SOCKET_TAKEOVER"sv, takeover_string, Core::Environment::Overwrite::Yes));
 
     // Set up pipes for stdout/stderr capture if requested
@@ -157,8 +165,7 @@ ErrorOr<int> Process::create_ipc_socket(ByteString const& socket_path)
     auto socket_fd = TRY(Core::System::socket(AF_LOCAL, SOCK_STREAM, 0));
     int option = 1;
     TRY(Core::System::ioctl(socket_fd, FIONBIO, &option));
-    if (SetHandleInformation(to_handle(socket_fd), HANDLE_FLAG_INHERIT, 0) == 0)
-        return Error::from_windows_error();
+    TRY(Core::System::set_close_on_exec(socket_fd, true));
 #else
 #    ifdef SOCK_NONBLOCK
     auto socket_fd = TRY(Core::System::socket(AF_LOCAL, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));

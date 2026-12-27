@@ -136,6 +136,11 @@
 
 #if defined(_WIN32) || defined(_WIN64)
 #    define AK_OS_WINDOWS
+#    if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0500
+// Windows 95/98-era target (the Win95 port builds with _WIN32_WINNT=0x0400): no Winsock 2,
+// no Unicode-only Win2000+ entry points, no WASAPI, ...
+#        define AK_OS_WIN95
+#    endif
 #endif
 
 #if defined(__ANDROID__)

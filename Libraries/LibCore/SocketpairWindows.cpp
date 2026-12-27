@@ -76,7 +76,13 @@ int windows_socketpair(SOCKET socks[2], int make_overlapped)
         if (::listen(listener, 1) == SOCKET_ERROR)
             break;
 
+#if defined(AK_OS_WIN95)
+        // Winsock 1.1 has no WSASocket(); WSA_FLAG_OVERLAPPED is meaningless there.
+        (void)flags;
+        socks[0] = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
         socks[0] = WSASocketW(AF_INET, SOCK_STREAM, 0, NULL, 0, flags);
+#endif
         if (socks[0] == INVALID_SOCKET)
             break;
         if (connect(socks[0], &a.addr, sizeof(a.inaddr)) == SOCKET_ERROR)

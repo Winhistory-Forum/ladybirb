@@ -163,6 +163,19 @@ bool is_socket(int fd);
 ErrorOr<void> sleep_ms(u32 milliseconds);
 ErrorOr<void> set_close_on_exec(int fd, bool enabled);
 
+#if defined(AK_OS_WIN95)
+// Windows 95: handles are not inheritable when created; a handle can only be handed to a child
+// process by DuplicateHandle()-ing it with bInheritHandle = TRUE and passing the new handle's
+// value on the child's command line (KB Q150523).
+ErrorOr<int> duplicate_handle_for_child(int fd);
+
+// Windows 95: GetFileType() returns FILE_TYPE_UNKNOWN for socket handles (and SetHandleInformation()
+// fails with ERROR_CALL_NOT_IMPLEMENTED), so is_socket() cannot ask the OS. LibCore tracks the
+// socket handles it creates or adopts instead.
+void register_socket(int fd);
+void unregister_socket(int fd);
+#endif
+
 ErrorOr<size_t> transfer_file_through_socket(int source_fd, int target_fd, size_t source_offset, size_t source_length);
 
 }

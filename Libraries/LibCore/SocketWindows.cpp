@@ -36,6 +36,20 @@ ErrorOr<Bytes> PosixSocketHelper::read(Bytes buffer, int flags)
     if (non_blocking && !TRY(can_read_without_blocking(0)))
         return Error::from_errno(EWOULDBLOCK);
 
+#if defined(AK_OS_WIN95)
+    // Winsock 1.1 has no WSARecv(); recv() is the same blocking call without overlapped I/O.
+    auto nread = ::recv(m_fd, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
+    if (nread == SOCKET_ERROR) {
+        if (WSAGetLastError() == WSAECONNRESET)
+            return Error::from_errno(ECONNRESET);
+        return Error::from_windows_error();
+    }
+
+    if (nread == 0)
+        did_reach_eof_on_read();
+
+    return buffer.trim(static_cast<size_t>(nread));
+#else
     WSABUF buf = make_wsa_buf(buffer);
     DWORD nread = 0;
     DWORD fl = 0;
@@ -50,6 +64,7 @@ ErrorOr<Bytes> PosixSocketHelper::read(Bytes buffer, int flags)
         did_reach_eof_on_read();
 
     return buffer.trim(nread);
+#endif
 }
 
 void PosixSocketHelper::did_reach_eof_on_read()
@@ -70,6 +85,14 @@ ErrorOr<size_t> PosixSocketHelper::write(ReadonlyBytes buffer, int flags)
 
     // FIXME: Implement non-blocking PosixSocketHelper::write
     (void)flags;
+#if defined(AK_OS_WIN95)
+    // Winsock 1.1 has no WSASend().
+    auto nwritten = ::send(m_fd, reinterpret_cast<char const*>(buffer.data()), static_cast<int>(buffer.size()), 0);
+    if (nwritten == SOCKET_ERROR)
+        return Error::from_windows_error();
+
+    return static_cast<size_t>(nwritten);
+#else
     WSABUF buf = make_wsa_buf(buffer);
     DWORD nwritten = 0;
 
@@ -77,6 +100,7 @@ ErrorOr<size_t> PosixSocketHelper::write(ReadonlyBytes buffer, int flags)
         return Error::from_windows_error();
 
     return nwritten;
+#endif
 }
 
 ErrorOr<bool> PosixSocketHelper::can_read_without_blocking(int timeout) const
@@ -146,6 +170,9 @@ void PosixSocketHelper::close()
 
     // shutdown is required for another end to receive FD_CLOSE
     shutdown(m_fd, SD_BOTH);
+#if defined(AK_OS_WIN95)
+    Core::System::unregister_socket(m_fd);
+#endif
     closesocket(m_fd);
     m_fd = -1;
 }
@@ -162,6 +189,9 @@ ErrorOr<NonnullOwnPtr<LocalSocket>> LocalSocket::adopt_fd(int fd, PreventSIGPIPE
 
     auto socket = adopt_own(*new LocalSocket(prevent_sigpipe));
     socket->m_helper.set_fd(fd);
+#if defined(AK_OS_WIN95)
+    Core::System::register_socket(fd);
+#endif
     socket->setup_notifier();
     return socket;
 }
@@ -369,6 +399,9 @@ ErrorOr<NonnullOwnPtr<TCPSocket>> TCPSocket::adopt_fd(int fd)
 
     auto socket = TRY(adopt_nonnull_own_or_enomem(new (nothrow) TCPSocket()));
     socket->m_helper.set_fd(fd);
+#if defined(AK_OS_WIN95)
+    Core::System::register_socket(fd);
+#endif
     socket->setup_notifier();
     return socket;
 }

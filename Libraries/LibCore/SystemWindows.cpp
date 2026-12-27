@@ -13,6 +13,7 @@
 
 #include <AK/Array.h>
 #include <AK/ByteString.h>
+#include <AK/HashTable.h>
 #include <AK/ScopeGuard.h>
 #include <LibCore/Process.h>
 #include <LibCore/SocketAddress.h>
@@ -42,9 +43,47 @@ ErrorOr<int> open(StringView path, int options, mode_t mode)
     return dup(_get_osfhandle(fd));
 }
 
+#if defined(AK_OS_WIN95)
+// Windows 95's GetFileType() reports FILE_TYPE_UNKNOWN for socket handles (probed on OSR2), and
+// Get/SetHandleInformation() are fail-stubs (ERROR_CALL_NOT_IMPLEMENTED), so is_socket() cannot
+// ask the OS whether a handle is a socket. Record the socket handles LibCore creates or adopts.
+static AK::HashTable<int> s_socket_handles;
+static volatile LONG s_socket_handles_lock { 0 };
+
+static void lock_socket_handles()
+{
+    while (InterlockedExchange(&s_socket_handles_lock, 1) != 0)
+        Sleep(0);
+}
+
+static void unlock_socket_handles()
+{
+    InterlockedExchange(&s_socket_handles_lock, 0);
+}
+
+void register_socket(int handle)
+{
+    if (handle < 0)
+        return;
+    lock_socket_handles();
+    s_socket_handles.set(handle);
+    unlock_socket_handles();
+}
+
+void unregister_socket(int handle)
+{
+    lock_socket_handles();
+    s_socket_handles.remove(handle);
+    unlock_socket_handles();
+}
+#endif
+
 ErrorOr<void> close(int handle)
 {
     if (is_socket(handle)) {
+#if defined(AK_OS_WIN95)
+        unregister_socket(handle);
+#endif
         if (closesocket(handle))
             return Error::from_windows_error();
     } else {
@@ -217,6 +256,19 @@ ErrorOr<int> dup(int handle)
     if (handle < 0) {
         return Error::from_windows_error(ERROR_INVALID_HANDLE);
     }
+#if defined(AK_OS_WIN95)
+    // Winsock 1.1 (Windows 95) has no WSADuplicateSocket() and no WSASocket() that creates a
+    // socket from WSAPROTOCOL_INFO. On Windows 95 socket handles are ordinary kernel handles,
+    // so DuplicateHandle() duplicates a socket just like any other handle.
+    bool const was_socket = is_socket(handle);
+    HANDLE new_handle = 0;
+    if (!DuplicateHandle(GetCurrentProcess(), to_handle(handle), GetCurrentProcess(), &new_handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return Error::from_windows_error();
+    auto new_fd = to_fd(new_handle);
+    if (was_socket)
+        register_socket(new_fd);
+    return new_fd;
+#else
     if (is_socket(handle)) {
         WSAPROTOCOL_INFOW pi = {};
         if (WSADuplicateSocketW(handle, GetCurrentProcessId(), &pi))
@@ -231,12 +283,20 @@ ErrorOr<int> dup(int handle)
             return Error::from_windows_error();
         return to_fd(new_handle);
     }
+#endif
 }
 
 bool is_socket(int handle)
 {
+#if defined(AK_OS_WIN95)
+    lock_socket_handles();
+    bool const result = s_socket_handles.contains(handle);
+    unlock_socket_handles();
+    return result;
+#else
     // FILE_TYPE_PIPE is returned for sockets and pipes. We don't use Windows pipes.
     return GetFileType(to_handle(handle)) == FILE_TYPE_PIPE;
+#endif
 }
 
 ErrorOr<void> bind(int sockfd, struct sockaddr const* name, socklen_t name_size)
@@ -258,6 +318,9 @@ ErrorOr<int> accept(int sockfd, struct sockaddr* addr, socklen_t* addr_size)
     auto fd = ::accept(sockfd, addr, addr_size);
     if (fd == INVALID_SOCKET)
         return Error::from_windows_error();
+#if defined(AK_OS_WIN95)
+    register_socket(fd);
+#endif
     return fd;
 }
 
@@ -324,6 +387,10 @@ ErrorOr<void> socketpair(int domain, int type, int protocol, int sv[2])
 
     sv[0] = socks[0];
     sv[1] = socks[1];
+#if defined(AK_OS_WIN95)
+    register_socket(sv[0]);
+    register_socket(sv[1]);
+#endif
     return {};
 }
 
@@ -356,10 +423,34 @@ ErrorOr<ByteString> current_executable_path()
 
 ErrorOr<void> set_close_on_exec(int handle, bool enabled)
 {
+#if defined(AK_OS_WIN95)
+    // Windows 95 handles are not inheritable when they are created, and SetHandleInformation()
+    // cannot make them inheritable (sockets in particular need DuplicateHandle() with
+    // bInheritHandle = TRUE, KB150523). So there is nothing to clear, and clearing it must not
+    // fail. Child hand-off uses duplicate_handle_for_child() instead.
+    (void)handle;
+    (void)enabled;
+    return {};
+#else
     if (!SetHandleInformation(to_handle(handle), HANDLE_FLAG_INHERIT, enabled ? 0 : HANDLE_FLAG_INHERIT))
         return Error::from_windows_error();
     return {};
+#endif
 }
+
+#if defined(AK_OS_WIN95)
+ErrorOr<int> duplicate_handle_for_child(int handle)
+{
+    bool const was_socket = is_socket(handle);
+    HANDLE new_handle = 0;
+    if (!DuplicateHandle(GetCurrentProcess(), to_handle(handle), GetCurrentProcess(), &new_handle, 0, TRUE, DUPLICATE_SAME_ACCESS))
+        return Error::from_windows_error();
+    auto new_fd = to_fd(new_handle);
+    if (was_socket)
+        register_socket(new_fd);
+    return new_fd;
+}
+#endif
 
 ErrorOr<Array<int, 2>> pipe2(int flags)
 {
@@ -385,6 +476,9 @@ ErrorOr<int> socket(int domain, int type, int protocol)
     auto socket = ::socket(domain, type, protocol);
     if (socket == INVALID_SOCKET)
         return Error::from_windows_error();
+#if defined(AK_OS_WIN95)
+    register_socket(socket);
+#endif
     return socket;
 }
 

@@ -87,9 +87,20 @@ ErrorOr<void> TransportSocketWindows::duplicate_handles(Bytes bytes, Vector<size
             int handle = -1;
             ByteReader::load(span.data(), handle);
 
+#if defined(AK_OS_WIN95)
+            // Winsock 1.1 has no WSADuplicateSocket() and no WSASocket() that accepts a
+            // WSAPROTOCOL_INFO. On Windows 95 socket handles are kernel handles: duplicate the
+            // handle into the peer process and leave the value the peer sees at the start of the
+            // blob (KB Q150523).
+            HANDLE new_handle = INVALID_HANDLE_VALUE;
+            if (!DuplicateHandle(GetCurrentProcess(), to_handle(handle), peer_process_handle, &new_handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                return Error::from_windows_error();
+            ByteReader::store(span.data(), to_fd(new_handle));
+#else
             auto* pi = reinterpret_cast<WSAPROTOCOL_INFOW*>(span.data());
             if (WSADuplicateSocketW(handle, m_peer_pid, pi))
                 return Error::from_windows_error();
+#endif
         } else {
             if (span.size() < sizeof(int))
                 return Error::from_string_literal("Not enough bytes for generic handle");
