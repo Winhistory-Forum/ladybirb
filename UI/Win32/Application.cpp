@@ -196,14 +196,14 @@ void Application::display_download_confirmation_dialog(StringView download_name,
     auto message = MUST(String::formatted("{} saved to: {}", download_name, path));
     auto text = to_ansi_byte_string(message.bytes_as_string_view());
     HWND owner = m_active_window ? m_active_window->hwnd() : nullptr;
-    MessageBoxA(owner, text.characters(), "Ladybird", MB_OK | MB_ICONINFORMATION);
+    MessageBoxA(owner, text.characters(), "Ladybirb", MB_OK | MB_ICONINFORMATION);
 }
 
 void Application::display_error_dialog(StringView error_message) const
 {
     auto text = to_ansi_byte_string(error_message);
     HWND owner = m_active_window ? m_active_window->hwnd() : nullptr;
-    MessageBoxA(owner, text.characters(), "Ladybird", MB_OK | MB_ICONERROR);
+    MessageBoxA(owner, text.characters(), "Ladybirb", MB_OK | MB_ICONERROR);
 }
 
 Utf16String Application::clipboard_text() const

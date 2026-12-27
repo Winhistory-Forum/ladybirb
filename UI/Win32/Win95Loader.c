@@ -6,7 +6,7 @@
 
 // Windows 95 launcher for the shared Ladybird engine library.
 //
-// LADYBIRD.EXE is a tiny launcher: it loads LADYBIRD.DLL from its own directory (the directory the
+// LADYBIRD.EXE is a tiny launcher: it loads LADYBIRB.DLL from its own directory (the directory the
 // launcher lives in, independent of the current directory) and calls win95_ladybird_main() in it.
 //
 // On Windows 95 the loader charges an executable's image pages to every process that maps it (the
@@ -32,7 +32,7 @@ static int fail(const char* what, const char* path, unsigned long error)
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
     DWORD written = 0;
 
-    wsprintfA(message, "LADYBIRD: %s '%s' failed (error %lu)\r\n", what, path, error);
+    wsprintfA(message, "LADYBIRB: %s '%s' failed (error %lu)\r\n", what, path, error);
     if (err != NULL && err != INVALID_HANDLE_VALUE)
         WriteFile(err, message, (DWORD)lstrlenA(message), &written, NULL);
     return 1;
@@ -45,16 +45,16 @@ int main(int argc, char** argv)
     if (length == 0 || length >= sizeof(path))
         return fail("cannot determine the path of the launcher", "", GetLastError());
 
-    /* Replace the file name with LADYBIRD.DLL, keeping the launcher's directory. */
+    /* Replace the file name with LADYBIRB.DLL, keeping the launcher's directory. */
     char* name = path;
     char* cursor;
     for (cursor = path; *cursor; ++cursor) {
         if (*cursor == '\\' || *cursor == '/' || *cursor == ':')
             name = cursor + 1;
     }
-    if ((unsigned)(name - path) + sizeof("LADYBIRD.DLL") > sizeof(path))
+    if ((unsigned)(name - path) + sizeof("LADYBIRB.DLL") > sizeof(path))
         return fail("launcher path is too long", path, 0);
-    lstrcpyA(name, "LADYBIRD.DLL");
+    lstrcpyA(name, "LADYBIRB.DLL");
 
     HMODULE library = LoadLibraryA(path);
     if (!library)

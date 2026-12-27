@@ -319,7 +319,7 @@ BrowserWindow::BrowserWindow(Application& application)
     int x = max(0, (screen_width - window_width) / 2);
     int y = max(0, (screen_height - window_height) / 3);
 
-    m_hwnd = CreateWindowExA(0, window_class_name, "Ladybird", style, x, y, window_width, window_height, nullptr, m_menu, GetModuleHandleA(nullptr), this);
+    m_hwnd = CreateWindowExA(0, window_class_name, "Ladybirb", style, x, y, window_width, window_height, nullptr, m_menu, GetModuleHandleA(nullptr), this);
     VERIFY(m_hwnd);
 
     create_controls();
@@ -387,7 +387,7 @@ void BrowserWindow::create_menu()
     AppendMenuA(m_menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(view_menu), "&View");
 
     HMENU help_menu = CreatePopupMenu();
-    AppendMenuA(help_menu, MF_STRING, ID_ABOUT, "&About Ladybird");
+    AppendMenuA(help_menu, MF_STRING, ID_ABOUT, "&About Ladybirb");
     AppendMenuA(m_menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(help_menu), "&Help");
 }
 
@@ -641,18 +641,18 @@ void BrowserWindow::initialize_tab(Tab& tab)
 
     view.on_request_alert = [this, &tab](String const& message) {
         auto text = to_ansi_byte_string(message.bytes_as_string_view());
-        MessageBoxA(m_hwnd, text.characters(), "Ladybird", MB_OK | MB_ICONWARNING);
+        MessageBoxA(m_hwnd, text.characters(), "Ladybirb", MB_OK | MB_ICONWARNING);
         tab.view().alert_closed();
     };
 
     view.on_request_confirm = [this, &tab](String const& message) {
         auto text = to_ansi_byte_string(message.bytes_as_string_view());
-        auto result = MessageBoxA(m_hwnd, text.characters(), "Ladybird", MB_YESNO | MB_ICONQUESTION);
+        auto result = MessageBoxA(m_hwnd, text.characters(), "Ladybirb", MB_YESNO | MB_ICONQUESTION);
         tab.view().confirm_closed(result == IDYES);
     };
 
     view.on_request_prompt = [this, &tab](String const& message, String const& default_text) {
-        auto response = run_prompt_dialog(m_hwnd, "Ladybird", to_ansi_byte_string(message.bytes_as_string_view()), to_ansi_byte_string(default_text.bytes_as_string_view()));
+        auto response = run_prompt_dialog(m_hwnd, "Ladybirb", to_ansi_byte_string(message.bytes_as_string_view()), to_ansi_byte_string(default_text.bytes_as_string_view()));
         if (response.has_value())
             tab.view().prompt_closed(utf8_string_from_ansi(*response));
         else
@@ -731,10 +731,10 @@ void BrowserWindow::update_window_title()
         return;
 
     if (auto* tab = current_tab(); tab && !tab->title().is_empty()) {
-        auto caption = ByteString::formatted("{} - Ladybird", tab->title());
+        auto caption = ByteString::formatted("{} - Ladybirb", tab->title());
         SetWindowTextA(m_hwnd, caption.characters());
     } else {
-        SetWindowTextA(m_hwnd, "Ladybird");
+        SetWindowTextA(m_hwnd, "Ladybirb");
     }
 }
 
@@ -1035,10 +1035,10 @@ void BrowserWindow::on_command(UINT command_id)
         break;
     case ID_ABOUT:
         MessageBoxA(m_hwnd,
-            "Ladybird for Windows 95\n\n"
+            "Ladybirb for Windows 95\n\n"
             "A 32-bit Win32/GDI front-end for the Ladybird browser engine.\n"
             "Built from the pre-Rust C++ snapshot with LibWebView.",
-            "About Ladybird", MB_OK | MB_ICONINFORMATION);
+            "About Ladybirb", MB_OK | MB_ICONINFORMATION);
         break;
     case ID_EXIT:
         PostMessageA(m_hwnd, WM_CLOSE, 0, 0);
