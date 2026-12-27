@@ -356,6 +356,11 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process
 
 void Application::launch_spare_web_content_process()
 {
+#if defined(AK_OS_WIN95)
+    // Windows 95 machines are short on memory; don't keep an extra idle WebContent process around.
+    return;
+#endif
+
     // Disable spare processes when debugging WebContent. Otherwise, it breaks running `gdb attach -p $(pidof WebContent)`.
     if (browser_options().debug_helper_process == ProcessType::WebContent)
         return;
