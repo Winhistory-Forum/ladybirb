@@ -10,6 +10,9 @@
 
 namespace RequestServer {
 
+// Generated at build time from Services/RequestServer/cacert.pem (see CMakeLists.txt).
+extern String embedded_ca_certificates_source;
+
 static ByteString g_default_certificate_path;
 
 ByteString const& default_certificate_path()
@@ -20,6 +23,11 @@ ByteString const& default_certificate_path()
 void set_default_certificate_path(ByteString default_certificate_path)
 {
     g_default_certificate_path = move(default_certificate_path);
+}
+
+String const& embedded_ca_certificates()
+{
+    return embedded_ca_certificates_source;
 }
 
 DNSInfo& DNSInfo::the()
@@ -55,6 +63,10 @@ NonnullRefPtr<Resolver> Resolver::default_resolver()
 
             if (!g_default_certificate_path.is_empty())
                 options.root_certificates_path = g_default_certificate_path;
+#if defined(AK_OS_WIN95)
+            else
+                options.root_certificates_data = embedded_ca_certificates().bytes_as_string_view();
+#endif
 
             return DNS::Resolver::SocketResult {
                 MaybeOwned<Core::Socket>(TRY(TLS::TLSv12::connect(*dns_info.server_address, *dns_info.server_hostname, move(options)))),

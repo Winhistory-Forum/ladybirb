@@ -7,6 +7,7 @@
 
 #include <AK/Enumerate.h>
 #include <RequestServer/CURL.h>
+#include <RequestServer/Resolver.h>
 
 namespace RequestServer {
 
@@ -27,6 +28,16 @@ ByteString build_curl_resolve_list(DNS::LookupResult const& dns_result, StringVi
 
     dbgln_if(REQUESTSERVER_DEBUG, "RequestServer: Resolve list: {}", resolve_opt_builder.string_view());
     return resolve_opt_builder.to_byte_string();
+}
+
+curl_blob const* embedded_ca_certificate_blob()
+{
+    static curl_blob const blob = []() {
+        // The embedded bundle is immutable and lives for the lifetime of the process, so curl can use it in place.
+        auto bytes = embedded_ca_certificates().bytes();
+        return curl_blob { const_cast<u8*>(bytes.data()), bytes.size(), CURL_BLOB_NOCOPY };
+    }();
+    return &blob;
 }
 
 Requests::NetworkError curl_code_to_network_error(int code)

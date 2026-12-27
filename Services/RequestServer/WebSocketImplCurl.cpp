@@ -67,6 +67,10 @@ void WebSocketImplCurl::connect(WebSocket::ConnectionInfo const& info)
 
     if (auto root_certs = info.root_certificates_path(); root_certs.has_value())
         set_option(CURLOPT_CAINFO, root_certs->characters());
+#if defined(AK_OS_WIN95)
+    else
+        set_option(CURLOPT_CAINFO_BLOB, embedded_ca_certificate_blob());
+#endif
 
     auto const origin_header = ByteString::formatted("Origin: {}", info.origin());
     curl_slist* curl_headers = curl_slist_append(nullptr, origin_header.characters());

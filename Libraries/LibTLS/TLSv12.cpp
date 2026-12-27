@@ -19,6 +19,7 @@
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 
 namespace TLS {
@@ -207,6 +208,40 @@ TLSv12::~TLSv12()
     SSL_CTX_free(m_ssl_ctx);
 }
 
+static ErrorOr<void> load_root_certificates_from_memory(SSL_CTX* ssl_ctx, StringView pem)
+{
+    auto* bio = BIO_new_mem_buf(pem.characters_without_null_termination(), static_cast<int>(pem.length()));
+    if (!bio)
+        return Error::from_string_literal("BIO_new_mem_buf failed");
+
+    auto* store = SSL_CTX_get_cert_store(ssl_ctx);
+    size_t certificate_count = 0;
+    for (;;) {
+        auto* certificate = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
+        if (!certificate)
+            break;
+
+        auto added = X509_STORE_add_cert(store, certificate);
+        X509_free(certificate);
+        if (added != 1) {
+            BIO_free(bio);
+            ERR_print_errors_cb(openssl_print_errors, nullptr);
+            return Error::from_string_literal("Failed to add root certificate from memory");
+        }
+
+        ++certificate_count;
+    }
+
+    // PEM_read_bio_X509 reports the end of the stream as an error on the OpenSSL error stack.
+    ERR_clear_error();
+    BIO_free(bio);
+
+    if (certificate_count == 0)
+        return Error::from_string_literal("No root certificates found in memory");
+
+    return {};
+}
+
 ErrorOr<NonnullOwnPtr<TLSv12>> TLSv12::connect_internal(NonnullOwnPtr<Core::TCPSocket> socket, ByteString const& host, Options options)
 {
     TRY(socket->set_blocking(false));
@@ -220,6 +255,8 @@ ErrorOr<NonnullOwnPtr<TLSv12>> TLSv12::connect_internal(NonnullOwnPtr<Core::TCPS
     if (options.root_certificates_path.has_value()) {
         auto path = options.root_certificates_path.value();
         SSL_CTX_load_verify_file(ssl_ctx, path.characters());
+    } else if (options.root_certificates_data.has_value()) {
+        TRY(load_root_certificates_from_memory(ssl_ctx, options.root_certificates_data.value()));
     } else {
         // Use the default trusted certificate store
 #if defined(AK_OS_WINDOWS)

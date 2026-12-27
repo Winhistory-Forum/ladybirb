@@ -17,6 +17,19 @@ set(GENERATED_SOURCES
     RequestServerEndpoint.h
 )
 
+# The CA certificate bundle used for TLS verification when no --certificate path is given. Windows 95 has no
+# system certificate store, so the bundle is compiled into RequestServer.
+embed_as_string(
+    "EmbeddedCACertificates.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cacert.pem"
+    "EmbeddedCACertificates.cpp"
+    "embedded_ca_certificates_source"
+    NAMESPACE "RequestServer"
+)
+
+list(APPEND SOURCES EmbeddedCACertificates.cpp)
+list(APPEND GENERATED_SOURCES EmbeddedCACertificates.cpp)
+
 set(RS_LIB_TYPE STATIC)
 if (ANDROID)
     list(APPEND SOURCES

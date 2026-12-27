@@ -523,8 +523,15 @@ void Request::handle_fetch_state()
 
     set_option(CURLOPT_NOSIGNAL, 1L);
 
-    if (auto const& path = default_certificate_path(); !path.is_empty())
+    if (auto const& path = default_certificate_path(); !path.is_empty()) {
         set_option(CURLOPT_CAINFO, path.characters());
+    }
+#if defined(AK_OS_WIN95)
+    else {
+        // Windows 95 has no system certificate store; verify against the CA bundle compiled into the browser.
+        set_option(CURLOPT_CAINFO_BLOB, embedded_ca_certificate_blob());
+    }
+#endif
 
     set_option(CURLOPT_ACCEPT_ENCODING, ""); // Empty string lets curl define the accepted encodings.
     set_option(CURLOPT_URL, m_url.to_byte_string().characters());
@@ -539,7 +546,7 @@ void Request::handle_fetch_state()
         set_option(CURLOPT_VERBOSE, 1);
     }
 
-#if defined(AK_OS_WINDOWS)
+#if defined(AK_OS_WINDOWS) && !defined(AK_OS_WIN95)
     // Without explicitly using the OS Native CA cert store on Windows, https requests timeout with CURLE_PEER_FAILED_VERIFICATION
     set_option(CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
 #endif

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <AK/StringView.h>
 #include <LibCore/Socket.h>
 #include <LibCrypto/Certificate/Certificate.h>
 #include <LibTLS/OpenSSLForward.h>
@@ -15,6 +16,8 @@ namespace TLS {
 
 struct Options {
     Optional<ByteString> root_certificates_path;
+    // PEM-encoded root certificates to verify against, used when root_certificates_path is not set.
+    Optional<StringView> root_certificates_data;
 };
 
 class TLSv12 final : public Core::Socket {

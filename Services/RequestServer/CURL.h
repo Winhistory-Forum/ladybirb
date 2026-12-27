@@ -26,4 +26,8 @@ namespace RequestServer {
 ByteString build_curl_resolve_list(DNS::LookupResult const& dns_result, StringView host, u16 port);
 Requests::NetworkError curl_code_to_network_error(int code);
 
+// A curl blob wrapping the CA certificate bundle compiled into RequestServer. Used as the default when no
+// --certificate path was given (Windows 95 has no system certificate store).
+curl_blob const* embedded_ca_certificate_blob();
+
 }

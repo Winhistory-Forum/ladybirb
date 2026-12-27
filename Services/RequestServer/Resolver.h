@@ -9,6 +9,7 @@
 
 #include <AK/Optional.h>
 #include <AK/RefCounted.h>
+#include <AK/String.h>
 #include <AK/Weakable.h>
 #include <LibCore/Forward.h>
 #include <LibDNS/Resolver.h>
@@ -41,5 +42,9 @@ private:
 
 ByteString const& default_certificate_path();
 void set_default_certificate_path(ByteString);
+
+// PEM-encoded CA certificates compiled into RequestServer, used for TLS verification when no
+// --certificate path was given (Windows 95 has no system certificate store).
+String const& embedded_ca_certificates();
 
 }
