@@ -22,7 +22,16 @@ static ErrorOr<NonnullRefPtr<ClientType>> launch_server_process(
     auto process_type = WebView::process_type_from_name(server_name);
     auto const& browser_options = WebView::Application::browser_options();
 
+#if defined(AK_OS_WIN95)
+    // Windows 95 ships one "multicall" executable containing the browser and every helper
+    // service (see UI/Win32/Win95Multicall.cpp): start this same executable again, telling it
+    // which role to run through a leading --win95-role argument.
+    Vector<ByteString> candidate_server_paths;
+    TRY(candidate_server_paths.try_append(TRY(Core::System::current_executable_path())));
+    arguments.prepend(ByteString::formatted("--win95-role={}", server_name));
+#else
     auto candidate_server_paths = TRY(get_paths_for_helper_process(server_name));
+#endif
 
     if (browser_options.profile_helper_process == process_type) {
         arguments.prepend({
