@@ -306,12 +306,43 @@ LRESULT WebContentView::handle_message(UINT message, WPARAM wparam, LPARAM lpara
     case WM_PAINT: {
         PAINTSTRUCT paint = {};
         HDC hdc = BeginPaint(m_hwnd, &paint);
-        if (m_dib_dc && m_dib) {
+        if (m_use_indexed_output && m_palette && m_dib8_dc) {
+            auto old_palette = SelectPalette(hdc, m_palette, FALSE);
+            RealizePalette(hdc);
+            BitBlt(hdc, 0, 0, m_dib_width, m_dib_height, m_dib8_dc, 0, 0, SRCCOPY);
+            SelectPalette(hdc, old_palette, TRUE);
+        } else if (m_dib_dc && m_dib) {
             BitBlt(hdc, 0, 0, m_dib_width, m_dib_height, m_dib_dc, 0, 0, SRCCOPY);
         } else {
             FillRect(hdc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         }
         EndPaint(m_hwnd, &paint);
+        return 0;
+    }
+
+    case WM_QUERYNEWPALETTE: {
+        if (m_use_indexed_output && m_palette) {
+            auto hdc = reinterpret_cast<HDC>(wparam);
+            auto old_palette = SelectPalette(hdc, m_palette, FALSE);
+            BOOL realized = RealizePalette(hdc);
+            SelectPalette(hdc, old_palette, TRUE);
+            if (realized)
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    case WM_PALETTECHANGED: {
+        if (reinterpret_cast<HWND>(wparam) != m_hwnd && m_use_indexed_output && m_palette) {
+            auto hdc = GetDC(m_hwnd);
+            auto old_palette = SelectPalette(hdc, m_palette, TRUE);
+            BOOL realized = RealizePalette(hdc);
+            SelectPalette(hdc, old_palette, TRUE);
+            ReleaseDC(m_hwnd, hdc);
+            if (realized)
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
         return 0;
     }
 
@@ -587,6 +618,204 @@ void WebContentView::ensure_dib(int width, int height)
         auto* row = static_cast<u8*>(m_dib_bits) + static_cast<size_t>(y) * static_cast<size_t>(m_dib_width) * 4;
         memset(row, 0xff, static_cast<size_t>(m_dib_width) * 4);
     }
+
+    HDC depth_dc = GetDC(nullptr);
+    int bits_per_pixel = GetDeviceCaps(depth_dc, BITSPIXEL) * GetDeviceCaps(depth_dc, PLANES);
+    m_use_indexed_output = bits_per_pixel <= 8;
+    if (m_use_indexed_output) {
+        ensure_palette(depth_dc);
+        ensure_indexed_dib(depth_dc, width, height);
+    }
+    ReleaseDC(nullptr, depth_dc);
+}
+
+// The palette used for 8 bpp displays: a 6x6x6 RGB cube (0..215), a 20-step grey ramp (216..235) and
+// a few black duplicates (236..255) so that every distinct colour we use fits in the 236 non-static
+// entries of the Windows system palette.
+static constexpr int indexed_display_levels[6] = { 0, 51, 102, 153, 204, 255 };
+static constexpr int indexed_display_grey_count = 20;
+static constexpr int indexed_display_grey_base = 216;
+
+static u8 indexed_display_grey(int index)
+{
+    return static_cast<u8>(index * 255 / (indexed_display_grey_count - 1));
+}
+
+static void fill_indexed_display_colours(RGBQUAD* entries)
+{
+    int index = 0;
+    for (int r = 0; r < 6; ++r) {
+        for (int g = 0; g < 6; ++g) {
+            for (int b = 0; b < 6; ++b) {
+                entries[index].rgbRed = static_cast<BYTE>(indexed_display_levels[r]);
+                entries[index].rgbGreen = static_cast<BYTE>(indexed_display_levels[g]);
+                entries[index].rgbBlue = static_cast<BYTE>(indexed_display_levels[b]);
+                entries[index].rgbReserved = 0;
+                ++index;
+            }
+        }
+    }
+    for (int i = 0; i < indexed_display_grey_count; ++i) {
+        auto grey = indexed_display_grey(i);
+        entries[index].rgbRed = grey;
+        entries[index].rgbGreen = grey;
+        entries[index].rgbBlue = grey;
+        entries[index].rgbReserved = 0;
+        ++index;
+    }
+    while (index < 256) {
+        entries[index].rgbRed = 0;
+        entries[index].rgbGreen = 0;
+        entries[index].rgbBlue = 0;
+        entries[index].rgbReserved = 0;
+        ++index;
+    }
+}
+
+void WebContentView::ensure_palette(HDC screen_dc)
+{
+    if (m_palette)
+        return;
+
+    LOGPALETTE* log_palette = static_cast<LOGPALETTE*>(calloc(1, sizeof(LOGPALETTE) + 256 * sizeof(PALETTEENTRY)));
+    if (!log_palette)
+        return;
+    log_palette->palVersion = 0x300;
+    log_palette->palNumEntries = 256;
+
+    RGBQUAD colours[256];
+    fill_indexed_display_colours(colours);
+    for (int i = 0; i < 256; ++i) {
+        log_palette->palPalEntry[i].peRed = colours[i].rgbRed;
+        log_palette->palPalEntry[i].peGreen = colours[i].rgbGreen;
+        log_palette->palPalEntry[i].peBlue = colours[i].rgbBlue;
+        log_palette->palPalEntry[i].peFlags = 0;
+    }
+
+    m_palette = CreatePalette(log_palette);
+    free(log_palette);
+    (void)screen_dc;
+}
+
+void WebContentView::ensure_indexed_dib(HDC screen_dc, int width, int height)
+{
+    if (m_dib8 || !m_use_indexed_output)
+        return;
+
+    auto* bitmap_info = static_cast<BITMAPINFO*>(calloc(1, sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD)));
+    if (!bitmap_info)
+        return;
+    bitmap_info->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bitmap_info->bmiHeader.biWidth = width;
+    bitmap_info->bmiHeader.biHeight = height; // bottom-up, same orientation as the 32 bpp DIB
+    bitmap_info->bmiHeader.biPlanes = 1;
+    bitmap_info->bmiHeader.biBitCount = 8;
+    bitmap_info->bmiHeader.biCompression = BI_RGB;
+    bitmap_info->bmiHeader.biClrUsed = 256;
+    bitmap_info->bmiHeader.biClrImportant = 256;
+    fill_indexed_display_colours(bitmap_info->bmiColors);
+
+    void* bits = nullptr;
+    m_dib8 = CreateDIBSection(screen_dc, bitmap_info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    free(bitmap_info);
+    if (!m_dib8)
+        return;
+
+    m_dib8_bits = bits;
+    m_dib8_stride = (width + 3) & ~3;
+    m_dib8_dc = CreateCompatibleDC(nullptr);
+    if (!m_dib8_dc) {
+        destroy_indexed_dib();
+        return;
+    }
+    m_dib8_previous_bitmap = static_cast<HBITMAP>(SelectObject(m_dib8_dc, m_dib8));
+
+    // White is cube index 215 (5,5,5).
+    memset(m_dib8_bits, 215, static_cast<size_t>(m_dib8_stride) * static_cast<size_t>(height));
+}
+
+void WebContentView::destroy_indexed_dib()
+{
+    if (m_dib8_dc) {
+        if (m_dib8_previous_bitmap)
+            SelectObject(m_dib8_dc, m_dib8_previous_bitmap);
+        DeleteDC(m_dib8_dc);
+        m_dib8_dc = nullptr;
+        m_dib8_previous_bitmap = nullptr;
+    }
+    if (m_dib8) {
+        DeleteObject(m_dib8);
+        m_dib8 = nullptr;
+    }
+    m_dib8_bits = nullptr;
+    m_dib8_stride = 0;
+}
+
+// Ordered-dithered conversion of the 32 bpp frame into the palette-indexed DIB.
+static constexpr int bayer_4x4[4][4] = {
+    { 0, 8, 2, 10 },
+    { 12, 4, 14, 6 },
+    { 3, 11, 1, 9 },
+    { 15, 7, 13, 5 },
+};
+
+// (bayer - 7.5) * 51 / 16, rounded: spreads one quantisation step (+-25) across the matrix.
+static constexpr int dither_offsets[16] = { -24, -21, -18, -14, -11, -8, -5, -2, 2, 5, 8, 11, 14, 18, 21, 24 };
+
+static inline int clamp_channel(int value)
+{
+    return value < 0 ? 0 : (value > 255 ? 255 : value);
+}
+
+static inline u8 indexed_display_pick(int r, int g, int b)
+{
+    int qr = (r + 25) / 51;
+    int qg = (g + 25) / 51;
+    int qb = (b + 25) / 51;
+    if (qr > 5)
+        qr = 5;
+    if (qg > 5)
+        qg = 5;
+    if (qb > 5)
+        qb = 5;
+    int lr = qr * 51, lg = qg * 51, lb = qb * 51;
+    int cube_error = (r - lr) * (r - lr) + (g - lg) * (g - lg) + (b - lb) * (b - lb);
+
+    int average = (r + g + b) / 3;
+    int grey_index = (average * (indexed_display_grey_count - 1) + 127) / 255;
+    if (grey_index >= indexed_display_grey_count)
+        grey_index = indexed_display_grey_count - 1;
+    int gv = indexed_display_grey(grey_index);
+    int grey_error = (r - gv) * (r - gv) + (g - gv) * (g - gv) + (b - gv) * (b - gv);
+
+    // Only use the grey ramp for (nearly) neutral colours. Pale tints are closer to a grey than to
+    // the 6-level cube, but picking grey for them would throw away the colour (e.g. soft shadows).
+    int max_channel = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    int min_channel = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    if (max_channel - min_channel < 24 && grey_error < cube_error)
+        return static_cast<u8>(indexed_display_grey_base + grey_index);
+    return static_cast<u8>(qr * 36 + qg * 6 + qb);
+}
+
+void WebContentView::convert_to_indexed()
+{
+    if (!m_use_indexed_output || !m_dib8_bits || !m_dib_bits)
+        return;
+
+    auto const* source_base = static_cast<u8 const*>(m_dib_bits);
+    auto* destination_base = static_cast<u8*>(m_dib8_bits);
+    for (int y = 0; y < m_dib_height; ++y) {
+        auto const* source = source_base + static_cast<size_t>(y) * static_cast<size_t>(m_dib_width) * 4;
+        auto* destination = destination_base + static_cast<size_t>(y) * static_cast<size_t>(m_dib8_stride);
+        auto const* dither_row = bayer_4x4[y & 3];
+        for (int x = 0; x < m_dib_width; ++x) {
+            int offset = dither_offsets[dither_row[x & 3]];
+            int b = source[x * 4 + 0];
+            int g = source[x * 4 + 1];
+            int r = source[x * 4 + 2];
+            destination[x] = indexed_display_pick(clamp_channel(r + offset), clamp_channel(g + offset), clamp_channel(b + offset));
+        }
+    }
 }
 
 void WebContentView::destroy_dib()
@@ -605,6 +834,13 @@ void WebContentView::destroy_dib()
     m_dib_bits = nullptr;
     m_dib_width = 0;
     m_dib_height = 0;
+
+    destroy_indexed_dib();
+    if (m_palette) {
+        DeleteObject(m_palette);
+        m_palette = nullptr;
+    }
+    m_use_indexed_output = false;
 }
 
 void WebContentView::paint_bitmap_into_dib()
@@ -652,6 +888,8 @@ void WebContentView::paint_bitmap_into_dib()
             }
         }
     }
+
+    convert_to_indexed();
 }
 
 void WebContentView::present_ready_bitmap()

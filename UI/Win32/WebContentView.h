@@ -55,6 +55,10 @@ private:
 
     void ensure_dib(int width, int height);
     void destroy_dib();
+    void ensure_palette(HDC screen_dc);
+    void ensure_indexed_dib(HDC screen_dc, int width, int height);
+    void destroy_indexed_dib();
+    void convert_to_indexed();
     void paint_bitmap_into_dib();
     void present_ready_bitmap();
 
@@ -72,6 +76,18 @@ private:
     void* m_dib_bits { nullptr };
     int m_dib_width { 0 };
     int m_dib_height { 0 };
+
+    // Windows 95 normally runs in 8 bpp (256 colour) mode. Blitting a 32 bpp DIB to an 8 bpp screen
+    // makes GDI colour-match against the default device palette, which on a fresh Windows 95 desktop
+    // only has the static 16 colours populated. When the display is 8 bpp we instead convert the
+    // frame into our own palette-indexed DIB (6x6x6 colour cube + grey ramp, ordered-dithered).
+    bool m_use_indexed_output { false };
+    HPALETTE m_palette { nullptr };
+    HDC m_dib8_dc { nullptr };
+    HBITMAP m_dib8 { nullptr };
+    HBITMAP m_dib8_previous_bitmap { nullptr };
+    void* m_dib8_bits { nullptr };
+    int m_dib8_stride { 0 };
 
     HCURSOR m_current_cursor { nullptr };
 

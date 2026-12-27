@@ -908,6 +908,18 @@ LRESULT BrowserWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
             m_application.set_active_window(*this);
         break;
 
+    case WM_QUERYNEWPALETTE:
+    case WM_PALETTECHANGED: {
+        // Palette messages only reach top-level windows; the web content view is the window that
+        // owns the palette on 8 bpp displays, so forward them to it.
+        auto* tab = current_tab();
+        if (!tab)
+            return 0;
+        if (message == WM_PALETTECHANGED && reinterpret_cast<HWND>(wparam) == m_hwnd)
+            return 0;
+        return SendMessageA(tab->view().hwnd(), message, wparam, lparam);
+    }
+
     case WM_COMMAND: {
         if (reinterpret_cast<HWND>(lparam) == m_address_edit)
             return 0; // EN_CHANGE / EN_UPDATE notifications
