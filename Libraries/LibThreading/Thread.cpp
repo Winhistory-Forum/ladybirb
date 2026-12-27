@@ -6,6 +6,10 @@
 
 #include <LibThreading/Thread.h>
 
+#ifdef AK_OS_WINDOWS
+#    include <AK/Windows.h>
+#endif
+
 namespace Threading {
 
 Thread::Thread(Function<intptr_t()> action, StringView thread_name)
@@ -112,7 +116,17 @@ void Thread::start()
         },
         &NonnullRefPtr(*this).leak_ref());
 
-    VERIFY(rc == 0);
+    if (rc != 0) {
+#if defined(AK_OS_WINDOWS)
+        MEMORYSTATUS memory_status = {};
+        memory_status.dwLength = sizeof(memory_status);
+        GlobalMemoryStatus(&memory_status);
+        dbgln("Threading::Thread::start: pthread_create('{}') failed: rc={} GetLastError={} memory load={}% avail={}MB", m_thread_name, rc, (unsigned)GetLastError(), (unsigned)memory_status.dwMemoryLoad, (unsigned)(memory_status.dwAvailPhys / (1024 * 1024)));
+#else
+        dbgln("Threading::Thread::start: pthread_create('{}') failed: rc={}", m_thread_name, rc);
+#endif
+        VERIFY(rc == 0);
+    }
 }
 
 void Thread::detach()
