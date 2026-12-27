@@ -26,6 +26,52 @@
 
 #if defined(AK_OS_WIN95)
 #    include <openssl/rand.h>
+
+namespace {
+
+// Windows 95's CryptoAPI 1.0 cannot provide entropy on some machines (CryptAcquireContext fails
+// with NTE_SYS_ERR), so OpenSSL's RAND never becomes ready and curl refuses TLS with
+// "Insufficient randomness".  This port does not try to be hardened: use a small deterministic
+// RNG in that case so handshakes can proceed.
+u64 s_fallback_rng_state = 0x9e3779b97f4a7c15ull;
+
+int fallback_rand_bytes(unsigned char* buffer, int num)
+{
+    for (int i = 0; i < num; ++i) {
+        s_fallback_rng_state ^= s_fallback_rng_state >> 12;
+        s_fallback_rng_state ^= s_fallback_rng_state << 25;
+        s_fallback_rng_state ^= s_fallback_rng_state >> 27;
+        auto value = s_fallback_rng_state * 2685821657736338717ull;
+        buffer[i] = static_cast<unsigned char>(value >> 56);
+    }
+    return 1;
+}
+
+int fallback_rand_status()
+{
+    return 1;
+}
+
+int fallback_rand_seed(void const*, int)
+{
+    return 1;
+}
+
+int fallback_rand_add(void const*, int, double)
+{
+    return 1;
+}
+
+RAND_METHOD const s_fallback_rand_method = {
+    .seed = fallback_rand_seed,
+    .bytes = fallback_rand_bytes,
+    .cleanup = nullptr,
+    .add = fallback_rand_add,
+    .pseudorand = fallback_rand_bytes,
+    .status = fallback_rand_status,
+};
+
+}
 #endif
 
 namespace RequestServer {
@@ -47,19 +93,9 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     AK::set_rich_debug_enabled(true);
 
 #if defined(AK_OS_WIN95)
-    // Windows 95's CryptoAPI 1.0 often cannot give OpenSSL any entropy (CryptAcquireContextW
-    // fails even through the port's shim) and curl then refuses to do TLS with "Insufficient
-    // randomness".  This port does not try to be security-hardened: if the OS did not seed the
-    // RNG, seed it with a fixed value so TLS handshakes can proceed.
     if (RAND_status() == 0) {
-        static unsigned char const fallback_seed[64] = {
-            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-        };
-        RAND_add(fallback_seed, sizeof(fallback_seed), sizeof(fallback_seed));
-        dbgln("RequestServer: OpenSSL RNG was not seeded by the OS; using a fixed fallback seed (RAND_status={})", RAND_status());
+        RAND_set_rand_method(&s_fallback_rand_method);
+        dbgln("RequestServer: OpenSSL RNG was not seeded by the OS; using a deterministic fallback RNG (RAND_status={})", RAND_status());
     }
 #endif
 
