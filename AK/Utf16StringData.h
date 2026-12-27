@@ -143,9 +143,16 @@ private:
 
     mutable bool m_is_fly_string { false };
 
+    // NOTE: m_utf16_data is explicitly aligned to size_t so that
+    //       offsetof(Utf16StringData, m_ascii_data) == sizeof(Utf16StringData).
+    //       Without this alignment there are two bytes of tail padding on 32-bit targets
+    //       (offsetof 18, sizeof 20), and when the object is constructed in place over a
+    //       StringBuilder's prefix buffer (see from_string_builder), compiler stores for the
+    //       trailing bool members cover that padding and clobber the first code unit of the
+    //       string (observed on i686 as a NUL replacing the leading character of long scripts).
     union {
         char m_ascii_data[0];
-        char16_t m_utf16_data[0];
+        alignas(size_t) char16_t m_utf16_data[0];
     };
 };
 

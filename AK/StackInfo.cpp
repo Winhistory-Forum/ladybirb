@@ -95,8 +95,33 @@ StackInfo::StackInfo()
 
     m_base = static_cast<FlatPtr>(low_limit);
     m_size = static_cast<size_t>(high_limit - low_limit);
+#    elif defined(AK_OS_WIN95)
+    // Windows 95: the TEB holds the stack top at FS:[0x04] ("Stack Base") and the current
+    // growth boundary at FS:[0x08] ("Stack Limit"). The latter moves down as the stack commits
+    // more pages (it was 16 KiB below the top when the VM was created and had moved another
+    // 12 KiB down later), so it cannot be used to measure how much stack is left: doing so made
+    // JS::VM::did_reach_stack_space_limit() fire with only ~12 KiB "free" on a 2 MiB stack.
+    // Ask VirtualQuery() for the whole stack allocation instead; the lowest 16+3 pages of it
+    // are a reserved floor the stack never grows into (same as OpenWatcom's
+    // __init_stack_limits, which adds 4096 * (16 + 3) on Win95).
+    unsigned long stack_top = 0;
+    __asm__ __volatile__("movl %%fs:0x04, %0" : "=r"(stack_top));
+    MEMORY_BASIC_INFORMATION mbi;
+    char stack_probe = 0;
+    if (VirtualQuery(static_cast<void const*>(&stack_probe), &mbi, sizeof(mbi)) != 0 && mbi.AllocationBase != nullptr) {
+        auto allocation_base = reinterpret_cast<FlatPtr>(mbi.AllocationBase);
+        m_base = allocation_base + 19 * 4096;
+        if (m_base >= stack_top) // Pathological (tiny thread stack): fall back to the allocation base.
+            m_base = allocation_base;
+        m_size = static_cast<size_t>(stack_top - m_base);
+    } else {
+        unsigned long stack_limit = 0;
+        __asm__ __volatile__("movl %%fs:0x08, %0" : "=r"(stack_limit));
+        m_base = static_cast<FlatPtr>(stack_limit);
+        m_size = static_cast<size_t>(stack_top - stack_limit);
+    }
 #    else
-    // Windows 95: the TEB holds the stack bounds at FS:[0x04] (base) and FS:[0x08] (limit).
+    // Windows NT 4 / 2000 / XP: the TEB holds the stack bounds at FS:[0x04] (base) and FS:[0x08] (limit).
     unsigned long stack_base = 0;
     unsigned long stack_limit = 0;
     __asm__ __volatile__("movl %%fs:0x04, %0" : "=r"(stack_base));

@@ -78,12 +78,15 @@ private:
 
     pid_t m_pid;
 #else
-    Process(void* handle = 0)
+    Process(void* handle = 0, pid_t pid = -1)
         : m_handle(handle)
+        , m_pid(pid)
     {
     }
 
-    void* m_handle;
+    void* m_handle { nullptr };
+    // Windows 95 has no GetProcessId(); remember the pid we got from CreateProcess / GetCurrentProcessId.
+    pid_t m_pid { -1 };
 #endif
 };
 

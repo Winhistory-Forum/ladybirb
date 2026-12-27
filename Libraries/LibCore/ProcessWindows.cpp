@@ -18,12 +18,14 @@ namespace Core {
 
 Process::Process(Process&& other)
     : m_handle(exchange(other.m_handle, nullptr))
+    , m_pid(exchange(other.m_pid, -1))
 {
 }
 
 Process& Process::operator=(Process&& other)
 {
     m_handle = exchange(other.m_handle, nullptr);
+    m_pid = exchange(other.m_pid, -1);
     return *this;
 }
 
@@ -35,7 +37,7 @@ Process::~Process()
 
 Process Process::current()
 {
-    return GetCurrentProcess();
+    return Process(GetCurrentProcess(), GetCurrentProcessId());
 }
 
 ErrorOr<Process> Process::spawn(ProcessSpawnOptions const& options)
@@ -75,7 +77,7 @@ ErrorOr<Process> Process::spawn(ProcessSpawnOptions const& options)
 
     CloseHandle(process_info.hThread);
 
-    return Process(process_info.hProcess);
+    return Process(process_info.hProcess, static_cast<pid_t>(process_info.dwProcessId));
 }
 
 ErrorOr<Process> Process::spawn(StringView path, ReadonlySpan<ByteString> arguments)
@@ -142,6 +144,9 @@ void Process::wait_for_debugger_and_break()
 
 pid_t Process::pid() const
 {
+    if (m_pid != -1)
+        return m_pid;
+    // GetProcessId() does not exist on Windows 95 (the shim can only return the current pid).
     return GetProcessId(m_handle);
 }
 
