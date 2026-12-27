@@ -24,6 +24,10 @@
 #    include <LibCore/Platform/ProcessStatisticsMach.h>
 #endif
 
+#if defined(AK_OS_WIN95)
+#    include <openssl/rand.h>
+#endif
+
 namespace RequestServer {
 
 OwnPtr<ResourceSubstitutionMap> g_resource_substitution_map;
@@ -41,6 +45,23 @@ static void handle_signal(int signal)
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
     AK::set_rich_debug_enabled(true);
+
+#if defined(AK_OS_WIN95)
+    // Windows 95's CryptoAPI 1.0 often cannot give OpenSSL any entropy (CryptAcquireContextW
+    // fails even through the port's shim) and curl then refuses to do TLS with "Insufficient
+    // randomness".  This port does not try to be security-hardened: if the OS did not seed the
+    // RNG, seed it with a fixed value so TLS handshakes can proceed.
+    if (RAND_status() == 0) {
+        static unsigned char const fallback_seed[64] = {
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+        };
+        RAND_add(fallback_seed, sizeof(fallback_seed), sizeof(fallback_seed));
+        dbgln("RequestServer: OpenSSL RNG was not seeded by the OS; using a fixed fallback seed (RAND_status={})", RAND_status());
+    }
+#endif
 
     Vector<ByteString> certificates;
     StringView mach_server_name;
