@@ -26,8 +26,12 @@
 #include <AK/StringView.h>
 #include <AK/Vector.h>
 #include <LibMain/Main.h>
+#include <string.h>
+#include <time.h>
 
 #if defined(AK_OS_WIN95)
+
+#    include <AK/Windows.h>
 
 ErrorOr<int> ladybird_main_ui(Main::Arguments);
 ErrorOr<int> ladybird_main_webcontent(Main::Arguments);
@@ -99,6 +103,41 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     }
 
     return role->entry(forwarded_arguments);
+}
+
+// Entry point for the shared LADYBIRD.DLL build. LADYBIRD.EXE is a tiny launcher that loads the
+// DLL from its own directory and calls this with the process command line. It mirrors the body of
+// LibMain's main() (which the single-executable multicall build uses), because the DLL has no
+// main() of its own.
+extern "C"
+#if defined(WIN95_LADYBIRD_DLL)
+__declspec(dllexport)
+#endif
+int win95_ladybird_main(int argc, char** argv)
+{
+    tzset();
+
+    windows_init();
+
+    Vector<StringView> arguments;
+    arguments.ensure_capacity(argc);
+    for (int i = 0; i < argc; ++i)
+        arguments.unchecked_append({ argv[i], strlen(argv[i]) });
+
+    auto result = ladybird_main({
+        .argc = argc,
+        .argv = argv,
+        .strings = arguments.span(),
+    });
+
+    windows_shutdown();
+
+    if (result.is_error()) {
+        auto error = result.release_error();
+        warnln("\033[31;1mRuntime error\033[0m: {}", error);
+        return Main::return_code_for_errors();
+    }
+    return result.value();
 }
 
 #endif
