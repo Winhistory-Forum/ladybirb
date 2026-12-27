@@ -75,6 +75,15 @@ ErrorOr<void> File::clear_close_on_exec()
 template<>
 ErrorOr<File> decode(Decoder& decoder)
 {
+    // A TransferDataEncoder carries its handle-carrying payload (e.g. a transferred MessagePort socket) as a byte
+    // blob that still contains the sender's own handle value; the handles that were duplicated for this process
+    // travel in the separate file list which TransferDataDecoder puts in the decoder's file queue. Prefer those
+    // when present, mirroring the POSIX implementation where IPC::File always comes from the file queue.
+    if (!decoder.files().is_empty()) {
+        auto file = TRY(decoder.files().try_dequeue());
+        return file;
+    }
+
     auto handle_type = TRY(decoder.decode<HandleType>());
     int handle = -1;
     if (handle_type == HandleType::Generic) {
