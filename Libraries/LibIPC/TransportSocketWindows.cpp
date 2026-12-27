@@ -10,6 +10,7 @@
 #include <AK/Types.h>
 #include <LibIPC/HandleType.h>
 #include <LibIPC/Limits.h>
+#include <LibCore/System.h>
 #include <LibIPC/TransportSocketWindows.h>
 
 #include <AK/Windows.h>
@@ -264,7 +265,20 @@ ErrorOr<int> TransportSocketWindows::release_underlying_transport_for_transfer()
 
 ErrorOr<IPC::File> TransportSocketWindows::clone_for_transfer()
 {
-    return IPC::File::clone_fd(m_socket->fd().value());
+    auto fd = m_socket->fd().value();
+    auto file = TRY(IPC::File::clone_fd(fd));
+#if defined(AK_OS_WIN95)
+    // Windows 95 socket handles are kernel handles and every duplicate refers to the same socket.
+    // LibCore's PosixSocketHelper::close() calls shutdown(SD_BOTH) before closesocket(), so closing
+    // this transport would tear the connection down for the duplicate as well. The only caller,
+    // WebWorkerClient::clone_transport(), drops this connection right after cloning (the clone is
+    // sent to WebContent, which then talks to the worker), so close this end's handle without
+    // shutdown and detach it from the transport instead.
+    m_socket->set_notifications_enabled(false);
+    (void)m_socket->release_fd();
+    (void)Core::System::close(fd);
+#endif
+    return file;
 }
 
 }
