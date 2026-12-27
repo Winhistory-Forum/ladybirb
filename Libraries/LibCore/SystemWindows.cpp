@@ -37,8 +37,11 @@ ErrorOr<int> open(StringView path, int options, mode_t mode)
 {
     ByteString str = path;
     int fd = _open(str.characters(), options | O_BINARY | _O_OBTAIN_DIR, mode);
-    if (fd < 0)
-        return Error::from_syscall("open"sv, errno);
+    if (fd < 0) {
+        int error = errno;
+        dbgln("Core::System::open: '{}' (flags {:x}) failed: {}", path, options, strerror(error));
+        return Error::from_syscall("open"sv, error);
+    }
     ScopeGuard guard = [&] { _close(fd); };
     return dup(_get_osfhandle(fd));
 }

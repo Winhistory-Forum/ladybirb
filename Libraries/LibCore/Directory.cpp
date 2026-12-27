@@ -62,9 +62,17 @@ ErrorOr<Directory> Directory::create(LexicalPath path, CreateDirectories create_
 {
     if (create_directories == CreateDirectories::Yes)
         TRY(ensure_directory(path, creation_mode));
+#if defined(AK_OS_WIN95)
+    // Windows 95 cannot open a handle to a directory (`_open()` on a directory fails with EACCES),
+    // and LibCore's openat() is not implemented on Windows anyway. Directory instances on Win95 are
+    // therefore path-only (fd == -1); the operations that matter (path(), for_each_entry()) use the
+    // path.
+    return Directory { -1, move(path) };
+#else
     // FIXME: doesn't work on Linux probably
     auto fd = TRY(System::open(path.string(), O_CLOEXEC));
     return adopt_fd(fd, move(path));
+#endif
 }
 
 ErrorOr<void> Directory::ensure_directory(LexicalPath const& path, mode_t creation_mode)
