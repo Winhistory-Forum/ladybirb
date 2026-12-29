@@ -1,0 +1,18 @@
+[binaries]
+c = 'i686-w64-mingw32-gcc-posix'
+cpp = 'i686-w64-mingw32-g++-posix'
+ar = 'i686-w64-mingw32-ar'
+strip = 'i686-w64-mingw32-strip'
+windres = 'i686-w64-mingw32-windres'
+
+[built-in options]
+c_args = ['-march=pentium', '-mno-mmx', '-mno-sse', '-mno-sse2', '-mfpmath=387', '-mno-ms-bitfields', '-D_WIN32_WINNT=0x0400', '-DWINVER=0x0400', '-I/workspace/port/win95-includes']
+c_link_args = ['-static-libgcc']
+
+[host_machine]
+system = 'windows'
+subsystem = 'windows'
+kernel = 'nt'
+cpu_family = 'x86'
+cpu = 'i686'
+endian = 'little'

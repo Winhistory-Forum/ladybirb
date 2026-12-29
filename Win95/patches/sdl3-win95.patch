@@ -1,0 +1,540 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2141,6 +2141,12 @@
+   if(SDL_JOYSTICK)
+     if(HAVE_DINPUT_H OR HAVE_XINPUT_H OR HAVE_WINDOWS_GAMING_INPUT_H OR HAVE_GAMEINPUT_H)
+       sdl_glob_sources("${SDL3_SOURCE_DIR}/src/joystick/windows/*.c")
++    else()
++      # Win95 build: no usable Windows joystick backend (DirectInput/XInput/WGI
++      # are disabled), so add the dummy driver.  SDL_InitJoysticks() returns
++      # false if no driver's Init() succeeds, which would make SDL_Init() fail.
++      set(SDL_JOYSTICK_DUMMY 1)
++      sdl_glob_sources("${SDL3_SOURCE_DIR}/src/joystick/dummy/*.c")
+     endif()
+ 
+     if(HAVE_DINPUT_H)
+--- a/src/thread/windows/SDL_sysmutex_c.h
++++ b/src/thread/windows/SDL_sysmutex_c.h
+@@ -70,4 +70,10 @@
+ typedef struct SDL_mutex_cs
+ {
+     CRITICAL_SECTION cs;
++    /* Win95: TryEnterCriticalSection does not exist.  This is the same
++       owner/count recursion scheme as SDL_mutex_srw, with `gate` mimicking
++       the non-recursive try-enter of the critical section. */
++    SDL_AtomicInt gate;
++    DWORD owner;
++    DWORD count;
+ } SDL_mutex_cs;
+--- a/src/thread/windows/SDL_sysmutex.c
++++ b/src/thread/windows/SDL_sysmutex.c
+@@ -131,12 +131,13 @@
+ 
+ static SDL_Mutex *SDL_CreateMutex_cs(void)
+ {
+-    SDL_mutex_cs *mutex = (SDL_mutex_cs *)SDL_malloc(sizeof(*mutex));
++    SDL_mutex_cs *mutex = (SDL_mutex_cs *)SDL_calloc(1, sizeof(*mutex));
+     if (mutex) {
+-        // Initialize
+-        // On SMP systems, a non-zero spin count generally helps performance
+-        // This function always succeeds
+-        (void)InitializeCriticalSectionAndSpinCount(&mutex->cs, 2000);
++        // Win95: InitializeCriticalSectionAndSpinCount is not available.
++        InitializeCriticalSection(&mutex->cs);
++        SDL_SetAtomicInt(&mutex->gate, 0);
++        mutex->owner = 0;
++        mutex->count = 0;
+     }
+     return (SDL_Mutex *)mutex;
+ }
+@@ -151,19 +152,49 @@
+ static void SDL_LockMutex_cs(SDL_Mutex *mutex_) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
+ {
+     SDL_mutex_cs *mutex = (SDL_mutex_cs *)mutex_;
++    const DWORD this_thread = GetCurrentThreadId();
++
++    if (mutex->owner == this_thread) {
++        ++mutex->count;
++        return;
++    }
+     EnterCriticalSection(&mutex->cs);
++    SDL_SetAtomicInt(&mutex->gate, 1);
++    mutex->owner = this_thread;
++    mutex->count = 1;
+ }
+ 
+ static bool SDL_TryLockMutex_cs(SDL_Mutex *mutex_)
+ {
+     SDL_mutex_cs *mutex = (SDL_mutex_cs *)mutex_;
+-    return (TryEnterCriticalSection(&mutex->cs) == TRUE);
++    const DWORD this_thread = GetCurrentThreadId();
++
++    if (mutex->owner == this_thread) {
++        ++mutex->count;
++        return true;
++    }
++    // Win95: no TryEnterCriticalSection.  `gate` is 1 whenever the critical
++    // section is held, so a successful 0->1 CAS is a try-enter.  (There is a
++    // tiny window right after EnterCriticalSection before the gate is set in
++    // which a try-locker can block until we release; harmless.)
++    if (!SDL_CompareAndSwapAtomicInt(&mutex->gate, 0, 1)) {
++        return false;
++    }
++    EnterCriticalSection(&mutex->cs);
++    mutex->owner = this_thread;
++    mutex->count = 1;
++    return true;
+ }
+ 
+ static void SDL_UnlockMutex_cs(SDL_Mutex *mutex_) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
+ {
+     SDL_mutex_cs *mutex = (SDL_mutex_cs *)mutex_;
+-    LeaveCriticalSection(&mutex->cs);
++
++    if (--mutex->count == 0) {
++        mutex->owner = 0;
++        SDL_SetAtomicInt(&mutex->gate, 0);
++        LeaveCriticalSection(&mutex->cs);
++    }
+ }
+ 
+ static const SDL_mutex_impl_t SDL_mutex_impl_cs = {
+--- a/src/thread/windows/SDL_systhread.c
++++ b/src/thread/windows/SDL_systhread.c
+@@ -142,19 +142,38 @@
+            but we still need to deal with older OSes and debuggers. Set it with the arcane
+            exception magic, too. */
+ 
+-        exceptionHandlerHandle = AddVectoredExceptionHandler(1, EmptyVectoredExceptionHandler);
+-        if (exceptionHandlerHandle) {
+-            THREADNAME_INFO inf;
+-            // This magic tells the debugger to name a thread if it's listening.
+-            SDL_zero(inf);
+-            inf.dwType = 0x1000;
+-            inf.szName = name;
+-            inf.dwThreadID = (DWORD)-1;
+-            inf.dwFlags = 0;
++        {
++            // Win95: AddVectoredExceptionHandler/RemoveVectoredExceptionHandler
++            // only exist on Windows XP and later; resolve them at runtime.
++            typedef PVOID(WINAPI *pfnAddVectoredExceptionHandler)(ULONG, PVECTORED_EXCEPTION_HANDLER);
++            typedef ULONG(WINAPI *pfnRemoveVectoredExceptionHandler)(PVOID);
++            static pfnAddVectoredExceptionHandler pAddVectoredExceptionHandler = NULL;
++            static pfnRemoveVectoredExceptionHandler pRemoveVectoredExceptionHandler = NULL;
++            static bool checked_veh = false;
+ 
+-            // The debugger catches this, renames the thread, continues on.
+-            RaiseException(SDL_DEBUGGER_NAME_EXCEPTION_CODE, 0, sizeof(inf) / sizeof(ULONG_PTR), (const ULONG_PTR *)&inf);
+-            RemoveVectoredExceptionHandler(exceptionHandlerHandle);
++            if (!checked_veh) {
++                checked_veh = true;
++                if (kernel32) {
++                    pAddVectoredExceptionHandler = (pfnAddVectoredExceptionHandler)GetProcAddress(kernel32, "AddVectoredExceptionHandler");
++                    pRemoveVectoredExceptionHandler = (pfnRemoveVectoredExceptionHandler)GetProcAddress(kernel32, "RemoveVectoredExceptionHandler");
++                }
++            }
++
++            exceptionHandlerHandle = (pAddVectoredExceptionHandler && pRemoveVectoredExceptionHandler)
++                ? pAddVectoredExceptionHandler(1, EmptyVectoredExceptionHandler) : NULL;
++            if (exceptionHandlerHandle) {
++                THREADNAME_INFO inf;
++                // This magic tells the debugger to name a thread if it's listening.
++                SDL_zero(inf);
++                inf.dwType = 0x1000;
++                inf.szName = name;
++                inf.dwThreadID = (DWORD)-1;
++                inf.dwFlags = 0;
++
++                // The debugger catches this, renames the thread, continues on.
++                RaiseException(SDL_DEBUGGER_NAME_EXCEPTION_CODE, 0, sizeof(inf) / sizeof(ULONG_PTR), (const ULONG_PTR *)&inf);
++                pRemoveVectoredExceptionHandler(exceptionHandlerHandle);
++            }
+         }
+     }
+ }
+--- a/src/core/windows/SDL_windows.c
++++ b/src/core/windows/SDL_windows.c
+@@ -55,8 +55,10 @@
+ 
+ // Fake window to help with DirectInput events.
+ HWND SDL_HelperWindow = NULL;
+-static const TCHAR *SDL_HelperWindowClassName = TEXT("SDLHelperWindowInputCatcher");
+-static const TCHAR *SDL_HelperWindowName = TEXT("SDLHelperWindowInputMsgWindow");
++// Win95: the helper window is ANSI; the wide window APIs cannot be relied on
++// on Windows 95, and HWND_MESSAGE (message-only windows) is Windows 2000+.
++static const char *SDL_HelperWindowClassName = "SDLHelperWindowInputCatcher";
++static const char *SDL_HelperWindowName = "SDLHelperWindowInputMsgWindow";
+ static ATOM SDL_HelperWindowClass = 0;
+ 
+ /*
+@@ -65,7 +67,7 @@
+ bool SDL_HelperWindowCreate(void)
+ {
+     HINSTANCE hInstance = GetModuleHandle(NULL);
+-    WNDCLASS wce;
++    WNDCLASSA wce;
+ 
+     // Make sure window isn't created twice.
+     if (SDL_HelperWindow != NULL) {
+@@ -74,25 +76,25 @@
+ 
+     // Create the class.
+     SDL_zero(wce);
+-    wce.lpfnWndProc = DefWindowProc;
++    wce.lpfnWndProc = DefWindowProcA;
+     wce.lpszClassName = SDL_HelperWindowClassName;
+     wce.hInstance = hInstance;
+ 
+     // Register the class.
+-    SDL_HelperWindowClass = RegisterClass(&wce);
++    SDL_HelperWindowClass = RegisterClassA(&wce);
+     if (SDL_HelperWindowClass == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+         return WIN_SetError("Unable to create Helper Window Class");
+     }
+ 
+     // Create the window.
+-    SDL_HelperWindow = CreateWindowEx(0, SDL_HelperWindowClassName,
+-                                      SDL_HelperWindowName,
+-                                      WS_OVERLAPPED, CW_USEDEFAULT,
+-                                      CW_USEDEFAULT, CW_USEDEFAULT,
+-                                      CW_USEDEFAULT, HWND_MESSAGE, NULL,
+-                                      hInstance, NULL);
++    SDL_HelperWindow = CreateWindowExA(0, SDL_HelperWindowClassName,
++                                       SDL_HelperWindowName,
++                                       WS_OVERLAPPED, CW_USEDEFAULT,
++                                       CW_USEDEFAULT, CW_USEDEFAULT,
++                                       CW_USEDEFAULT, NULL, NULL,
++                                       hInstance, NULL);
+     if (!SDL_HelperWindow) {
+-        UnregisterClass(SDL_HelperWindowClassName, hInstance);
++        UnregisterClassA(SDL_HelperWindowClassName, hInstance);
+         return WIN_SetError("Unable to create Helper Window");
+     }
+ 
+@@ -117,7 +119,7 @@
+ 
+     // Unregister the class.
+     if (SDL_HelperWindowClass != 0) {
+-        if ((UnregisterClass(SDL_HelperWindowClassName, hInstance)) == 0) {
++        if ((UnregisterClassA(SDL_HelperWindowClassName, hInstance)) == 0) {
+             WIN_SetError("Unable to destroy Helper Window Class");
+             return;
+         }
+@@ -166,10 +168,9 @@
+     // On Xbox, there's no need to call CoInitializeEx (and it's not implemented)
+     return S_OK;
+ #else
+-    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+-    if (hr == RPC_E_CHANGED_MODE) {
+-        hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+-    }
++    // Win95: ole32.dll does not have CoInitializeEx (it arrived with DCOM95);
++    // the apartment-threaded CoInitialize is the default there.
++    HRESULT hr = CoInitialize(NULL);
+ 
+     // S_FALSE means success, but someone else already initialized.
+     // You still need to call CoUninitialize in this case!
+@@ -238,21 +239,37 @@
+ #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+ static BOOL IsWindowsVersionOrGreater(WORD wMajorVersion, WORD wMinorVersion, WORD wServicePackMajor)
+ {
+-    OSVERSIONINFOEXW osvi;
+-    DWORDLONG const dwlConditionMask = VerSetConditionMask(
+-        VerSetConditionMask(
+-            VerSetConditionMask(
+-                0, VER_MAJORVERSION, VER_GREATER_EQUAL),
+-            VER_MINORVERSION, VER_GREATER_EQUAL),
+-        VER_SERVICEPACKMAJOR, VER_GREATER_EQUAL);
++    // Win95: VerifyVersionInfoW/VerSetConditionMask do not exist; use the
++    // Windows 95-era GetVersionExA instead.
++    OSVERSIONINFOA osvi;
+ 
+     SDL_zero(osvi);
+     osvi.dwOSVersionInfoSize = sizeof(osvi);
+-    osvi.dwMajorVersion = wMajorVersion;
+-    osvi.dwMinorVersion = wMinorVersion;
+-    osvi.wServicePackMajor = wServicePackMajor;
+-
+-    return VerifyVersionInfoW(&osvi, VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR, dwlConditionMask) != FALSE;
++    if (!GetVersionExA(&osvi)) {
++        return FALSE;
++    }
++    if (osvi.dwMajorVersion != wMajorVersion) {
++        return osvi.dwMajorVersion > wMajorVersion;
++    }
++    if (osvi.dwMinorVersion != wMinorVersion) {
++        return osvi.dwMinorVersion > wMinorVersion;
++    }
++    if (wServicePackMajor == 0) {
++        return TRUE;
++    }
++    {
++        // "Service Pack N" on NT, a single letter ("A", "B", "C") on Win95.
++        const char *sp = osvi.szCSDVersion;
++        int n = 0;
++        while (*sp && (*sp < '0' || *sp > '9')) {
++            ++sp;
++        }
++        while (*sp >= '0' && *sp <= '9') {
++            n = n * 10 + (*sp - '0');
++            ++sp;
++        }
++        return n >= (int)wServicePackMajor;
++    }
+ }
+ #endif
+ 
+--- a/src/core/windows/SDL_immdevice.c
++++ b/src/core/windows/SDL_immdevice.c
+@@ -97,15 +97,17 @@
+         if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_Device_FriendlyName, &var))) {
+             *utf8dev = WIN_StringToUTF8W(var.pwszVal);
+         }
+-        PropVariantClear(&var);
++        // Win95: ole32.dll has no PropVariantClear; the audio subsystem is
++        // disabled in this build, so just drop the (leaked) variant contents.
++        SDL_zero(var);
+         if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEngine_DeviceFormat, &var))) {
+             SDL_memcpy(fmt, var.blob.pBlobData, SDL_min(var.blob.cbSize, sizeof(WAVEFORMATEXTENSIBLE)));
+         }
+-        PropVariantClear(&var);
++        SDL_zero(var);
+         if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEndpoint_GUID, &var))) {
+             (void)CLSIDFromString(var.pwszVal, guid);
+         }
+-        PropVariantClear(&var);
++        SDL_zero(var);
+         IPropertyStore_Release(props);
+     }
+ }
+--- a/src/SDL_log.c
++++ b/src/SDL_log.c
+@@ -662,7 +662,18 @@
+ 
+         // Maybe attach console and get stderr handle
+         if (consoleAttached == CONSOLE_UNATTACHED) {
+-            attachResult = AttachConsole(ATTACH_PARENT_PROCESS);
++            // Win95: AttachConsole does not exist in kernel32.dll; no console to attach to there.
++            typedef BOOL(WINAPI *pfnAttachConsole)(DWORD);
++            static pfnAttachConsole pAttachConsole = NULL;
++            static bool checkedAttachConsole = false;
++            if (!checkedAttachConsole) {
++                HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
++                checkedAttachConsole = true;
++                if (kernel32) {
++                    pAttachConsole = (pfnAttachConsole)GetProcAddress(kernel32, "AttachConsole");
++                }
++            }
++            attachResult = pAttachConsole ? pAttachConsole(ATTACH_PARENT_PROCESS) : 0;
+             if (!attachResult) {
+                 attachError = GetLastError();
+                 if (attachError == ERROR_INVALID_HANDLE) {
+--- a/src/io/SDL_iostream.c
++++ b/src/io/SDL_iostream.c
+@@ -147,13 +147,17 @@
+ static Sint64 SDLCALL windows_file_size(void *userdata)
+ {
+     IOStreamWindowsData *iodata = (IOStreamWindowsData *) userdata;
+-    LARGE_INTEGER size;
++    DWORD size_high = 0;
++    DWORD size_low;
+ 
+-    if (!GetFileSizeEx(iodata->h, &size)) {
++    // Win95: GetFileSizeEx is not available; use GetFileSize.
++    SetLastError(NO_ERROR);
++    size_low = GetFileSize(iodata->h, &size_high);
++    if ((size_low == INVALID_FILE_SIZE) && (GetLastError() != NO_ERROR)) {
+         return WIN_SetError("windows_file_size");
+     }
+ 
+-    return size.QuadPart;
++    return (Sint64)((((Uint64)size_high) << 32) | size_low);
+ }
+ 
+ static Sint64 SDLCALL windows_file_seek(void *userdata, Sint64 offset, SDL_IOWhence whence)
+@@ -184,10 +188,18 @@
+     }
+ 
+     windowsoffset.QuadPart = offset;
+-    if (!SetFilePointerEx(iodata->h, windowsoffset, &windowsoffset, windowswhence)) {
+-        return WIN_SetError("Error seeking in datastream");
++    {
++        // Win95: SetFilePointerEx is not available; use SetFilePointer.
++        LONG high = windowsoffset.HighPart;
++        DWORD low;
++
++        SetLastError(NO_ERROR);
++        low = SetFilePointer(iodata->h, windowsoffset.LowPart, &high, windowswhence);
++        if ((low == INVALID_SET_FILE_POINTER) && (GetLastError() != NO_ERROR)) {
++            return WIN_SetError("Error seeking in datastream");
++        }
++        return (Sint64)((((Uint64)(DWORD)high) << 32) | low);
+     }
+-    return windowsoffset.QuadPart;
+ }
+ 
+ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+@@ -271,9 +283,9 @@
+ 
+     // if in append mode, we must go to the EOF before write
+     if (iodata->append) {
+-        LARGE_INTEGER windowsoffset;
+-        windowsoffset.QuadPart = 0;
+-        if (!SetFilePointerEx(iodata->h, windowsoffset, &windowsoffset, FILE_END)) {
++        // Win95: no SetFilePointerEx.
++        SetLastError(NO_ERROR);
++        if ((SetFilePointer(iodata->h, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER) && (GetLastError() != NO_ERROR)) {
+             WIN_SetError("Error seeking in datastream");
+             return 0;
+         }
+--- a/src/filesystem/windows/SDL_sysfsops.c
++++ b/src/filesystem/windows/SDL_sysfsops.c
+@@ -69,7 +69,8 @@
+         pattern[--patternlen] = '\0';  // chop off the '*' so we just have the dirname with a path separator.
+ 
+         WIN32_FIND_DATAW entw;
+-        HANDLE dir = FindFirstFileExW(wpattern, FindExInfoStandard, &entw, FindExSearchNameMatch, NULL, 0);
++        // Win95: no FindFirstFileExW; FindFirstFileW returns the same information.
++        HANDLE dir = FindFirstFileW(wpattern, &entw);
+         SDL_free(wpattern);
+         if (dir == INVALID_HANDLE_VALUE) {
+             SDL_free(pattern);
+@@ -108,8 +109,9 @@
+         return false;
+     }
+ 
+-    WIN32_FILE_ATTRIBUTE_DATA info;
+-    if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &info)) {
++    // Win95: no GetFileAttributesExW; GetFileAttributesW is enough here.
++    const DWORD attrs = GetFileAttributesW(wpath);
++    if (attrs == INVALID_FILE_ATTRIBUTES) {
+         SDL_free(wpath);
+         if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+             // Note that ERROR_PATH_NOT_FOUND means a parent dir is missing, and we consider that an error.
+@@ -118,7 +120,7 @@
+         return WIN_SetError("Couldn't get path's attributes");
+     }
+ 
+-    const int isdir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
++    const int isdir = (attrs & FILE_ATTRIBUTE_DIRECTORY);
+     const BOOL rc = isdir ? RemoveDirectoryW(wpath) : DeleteFileW(wpath);
+     SDL_free(wpath);
+     if (!rc) {
+@@ -162,7 +164,8 @@
+         return false;
+     }
+ 
+-    const BOOL rc = CopyFileExW(woldpath, wnewpath, NULL, NULL, NULL, COPY_FILE_ALLOW_DECRYPTED_DESTINATION|COPY_FILE_NO_BUFFERING);
++    // Win95: no CopyFileExW; plain CopyFileW.
++    const BOOL rc = CopyFileW(woldpath, wnewpath, FALSE);
+     SDL_free(wnewpath);
+     SDL_free(woldpath);
+     if (!rc) {
+@@ -180,11 +183,10 @@
+ 
+     DWORD rc = CreateDirectoryW(wpath, NULL);
+     if (!rc && (GetLastError() == ERROR_ALREADY_EXISTS)) {
+-        WIN32_FILE_ATTRIBUTE_DATA winstat;
+-        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat)) {
+-            if (winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+-                rc = 1;  // exists and is already a directory: cool.
+-            }
++        // Win95: no GetFileAttributesExW.
++        const DWORD attrs = GetFileAttributesW(wpath);
++        if ((attrs != INVALID_FILE_ATTRIBUTES) && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
++            rc = 1;  // exists and is already a directory: cool.
+         }
+     }
+ 
+@@ -202,12 +204,14 @@
+         return false;
+     }
+ 
+-    WIN32_FILE_ATTRIBUTE_DATA winstat;
+-    const BOOL rc = GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat);
++    // Win95: no GetFileAttributesExW; FindFirstFileW reports attributes, size and timestamps.
++    WIN32_FIND_DATAW winstat;
++    HANDLE hfind = FindFirstFileW(wpath, &winstat);
+     SDL_free(wpath);
+-    if (!rc) {
++    if (hfind == INVALID_HANDLE_VALUE) {
+         return WIN_SetError("Can't stat");
+     }
++    FindClose(hfind);
+ 
+     if (winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+         info->type = SDL_PATHTYPE_DIRECTORY;
+--- a/src/filesystem/windows/SDL_sysfilesystem.c
++++ b/src/filesystem/windows/SDL_sysfilesystem.c
+@@ -118,7 +118,22 @@
+         org = "";
+     }
+ 
+-    hr = SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, path);
++    // Win95: SHGetFolderPathW does not exist; resolve CSIDL_APPDATA with the old shell32 API.
++    {
++        LPITEMIDLIST pidl = NULL;
++        char patha[MAX_PATH];
++
++        hr = E_FAIL;
++        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_APPDATA, &pidl))) {
++            if (SHGetPathFromIDListA(pidl, patha)) {
++                CreateDirectoryA(patha, NULL);  // CSIDL_FLAG_CREATE
++                if (MultiByteToWideChar(CP_ACP, 0, patha, -1, path, MAX_PATH) > 0) {
++                    hr = S_OK;
++                }
++            }
++            CoTaskMemFree(pidl);
++        }
++    }
+     if (!SUCCEEDED(hr)) {
+         WIN_SetErrorFromHRESULT("Couldn't locate our prefpath", hr);
+         return NULL;
+@@ -314,11 +329,25 @@
+         HRESULT hr = SHGetSpecialFolderPath(NULL, path, type, TRUE);
+ #endif
+ 
+-        /* Windows 2000/XP and later, deprecated as of Windows 10 (still
+-           available), available in Wine (tested 6.0.3) */
+-        hr = SHGetFolderPathW(NULL, type, NULL, SHGFP_TYPE_CURRENT, path);
++        /* Win95: no SHGetFolderPathW; resolve the CSIDL with the old shell32 API. */
++        {
++            LPITEMIDLIST pidl = NULL;
++            char patha[MAX_PATH];
++
++            hr = E_FAIL;
++            if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, type & ~CSIDL_FLAG_CREATE, &pidl))) {
++                if (SHGetPathFromIDListA(pidl, patha)) {
++                    if (type & CSIDL_FLAG_CREATE) {
++                        CreateDirectoryA(patha, NULL);
++                    }
++                    if (MultiByteToWideChar(CP_ACP, 0, patha, -1, path, MAX_PATH) > 0) {
++                        hr = S_OK;
++                    }
++                }
++                CoTaskMemFree(pidl);
++            }
++        }
+ 
+-        // use `== TRUE` for SHGetSpecialFolderPath
+         if (SUCCEEDED(hr)) {
+             result = WIN_StringToUTF8W(path);
+         } else {
+--- a/src/cpuinfo/SDL_cpuinfo.c
++++ b/src/cpuinfo/SDL_cpuinfo.c
+@@ -1157,11 +1157,11 @@
+ #endif
+ #if defined(SDL_PLATFORM_WINDOWS)
+         if (SDL_SystemRAM <= 0) {
+-            MEMORYSTATUSEX stat;
++            // Win95: no GlobalMemoryStatusEx; the 32-bit GlobalMemoryStatus exists.
++            MEMORYSTATUS stat;
+             stat.dwLength = sizeof(stat);
+-            if (GlobalMemoryStatusEx(&stat)) {
+-                SDL_SystemRAM = (int)(stat.ullTotalPhys / (1024 * 1024));
+-            }
++            GlobalMemoryStatus(&stat);
++            SDL_SystemRAM = (int)(stat.dwTotalPhys / (1024 * 1024));
+         }
+ #endif
+ #ifdef SDL_PLATFORM_RISCOS

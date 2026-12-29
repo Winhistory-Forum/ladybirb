@@ -1,0 +1,33 @@
+--- /tmp/ftsystem.c.orig	2026-12-26 23:34:26.770035701 +0000
++++ /workspace/3rdparty/freetype/builds/windows/ftsystem.c	2026-12-26 23:34:26.795913011 +0000
+@@ -298,9 +298,15 @@
+ #if defined( _WIN32_WCE ) || defined ( _WIN32_WINDOWS ) || \
+     !defined( _WIN32_WINNT ) || _WIN32_WINNT <= 0x0400
+ 
+-  FT_LOCAL_DEF( BOOL )
+-  GetFileSizeEx( HANDLE          hFile,
+-                 PLARGE_INTEGER  lpFileSize )
++/* NOTE (Ladybird Windows 95 port): this helper used to define the global
++ * symbol `GetFileSizeEx`, which collides with MinGW-w64's kernel32 import
++ * library (and with Win95 kernel32 shim layers) whenever the two are linked
++ * together.  Keep the fallback file-local and call it explicitly below. */
++#  define FT_USE_WIN9X_GETFILESIZEEX 1
++
++  static BOOL
++  ft_win9x_GetFileSizeEx( HANDLE          hFile,
++                          PLARGE_INTEGER  lpFileSize )
+   {
+     lpFileSize->u.LowPart = GetFileSize( hFile,
+                                          (DWORD *)&lpFileSize->u.HighPart );
+@@ -339,7 +345,11 @@
+       return FT_THROW( Cannot_Open_Resource );
+     }
+ 
++#ifdef FT_USE_WIN9X_GETFILESIZEEX
++    if ( ft_win9x_GetFileSizeEx( file, &size ) == FALSE )
++#else
+     if ( GetFileSizeEx( file, &size ) == FALSE )
++#endif
+     {
+       FT_ERROR(( "FT_Stream_Open:" ));
+       FT_ERROR(( " could not retrieve size of file `%s'\n", filepathname ));

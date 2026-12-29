@@ -1,0 +1,636 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index b45e6e6..81d8f39 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -24,10 +24,16 @@ config("skia_public") {
+   defines = [
+     "SK_CODEC_DECODES_BMP",
+     "SK_CODEC_DECODES_WBMP",
+-
+-    # TODO(kjlubick,fmalita) Remove when clients updated and APIs deleted.
+-    "SK_HIDE_PATH_EDIT_METHODS",
+   ]
++  if (!is_mingw) {
++    # TODO(kjlubick,fmalita) Remove when clients updated and APIs deleted.
++    defines += [ "SK_HIDE_PATH_EDIT_METHODS" ]
++  }
++  if (is_mingw) {
++    # Windows 95 cannot execute SSE/SSE2 at all (CR4.OSFXSR is never set).
++    # Compile out every x86 per-ISA opts unit and runtime CPU feature check.
++    defines += [ "SK_DISABLE_X86_SIMD_OPTS" ]
++  }
+   cflags_objcc = []
+   if (is_component_build) {
+     defines += [ "SKIA_DLL" ]
+@@ -174,9 +180,11 @@ is_x86 = current_cpu == "x64" || current_cpu == "x86"
+ is_loong64 = current_cpu == "loong64"
+ 
+ opts("hsw") {
+-  enabled = is_x86
++  # Windows 95 cannot execute SSE/SSE2/AVX at all; the per-ISA units are empty anyway
++  # when SK_DISABLE_X86_SIMD_OPTS is set, so don't build them for MinGW.
++  enabled = is_x86 && !is_mingw
+   sources = skia_opts.hsw_sources
+-  if (is_win) {
++  if (is_win && !is_mingw) {
+     cflags = [ "/arch:AVX2" ]
+   } else {
+     cflags = [ "-march=haswell" ]
+@@ -184,9 +192,9 @@ opts("hsw") {
+ }
+ 
+ opts("skx") {
+-  enabled = is_x86
++  enabled = is_x86 && !is_mingw
+   sources = skia_opts.skx_sources
+-  if (is_win) {
++  if (is_win && !is_mingw) {
+     cflags = [ "/arch:AVX512" ]
+   } else {
+     cflags = [ "-march=skylake-avx512" ]
+@@ -1687,6 +1695,7 @@ skia_component("skia") {
+ 
+   deps = [
+     ":android_utils",
++    ":pathops",
+     ":avif",
+     ":crabbyavif",
+     ":hsw",
+@@ -1714,6 +1723,20 @@ skia_component("skia") {
+ 
+   sources = []
+   sources += skia_utils_private
++  if (is_mingw) {
++    # DirectWrite/COM helpers are not available on Windows 95 and are not used
++    # by the Win32/GDI port.
++    _mingw_win_utils = get_path_info("src/utils/win", "abspath")
++    sources -= [
++      "$_mingw_win_utils/SkAutoCoInitialize.cpp",
++      "$_mingw_win_utils/SkDWrite.cpp",
++      "$_mingw_win_utils/SkDWriteFontFileStream.cpp",
++      "$_mingw_win_utils/SkDWriteGeometrySink.cpp",
++      "$_mingw_win_utils/SkHRESULT.cpp",
++      "$_mingw_win_utils/SkIStream.cpp",
++      "$_mingw_win_utils/SkWGL_win.cpp",
++    ]
++  }
+   sources += skia_utils_chromium
+   sources += skia_effects_sources
+   sources += skia_colorfilters_sources
+@@ -1763,6 +1786,9 @@ skia_component("skia") {
+                  "src/ports/SkDebug_win.cpp",
+                  "src/ports/SkImageGeneratorWIC.cpp",
+                ]
++    if (is_mingw) {
++      sources += [ "src/ports/SkFontMgr_win_stub.cpp" ]
++    }
+     libs += [
+       "Ole32.lib",
+       "OleAut32.lib",
+diff --git a/gn/BUILDCONFIG.gn b/gn/BUILDCONFIG.gn
+index b08ab14..d08a4d6 100644
+--- a/gn/BUILDCONFIG.gn
++++ b/gn/BUILDCONFIG.gn
+@@ -21,6 +21,7 @@ declare_args() {
+   ar = "ar"
+   cc = "cc"
+   cxx = "c++"
++  skia_mingw = false
+ 
+   win_sdk = "C:/Program Files (x86)/Windows Kits/10"
+   win_sdk_version = ""
+@@ -70,6 +71,7 @@ is_linux = current_os == "linux"
+ is_mac = current_os == "mac"
+ is_wasm = current_os == "wasm"
+ is_win = current_os == "win"
++is_mingw = skia_mingw
+ 
+ # Dawn has references to fuchsia, but Skia's GN rules do not
+ is_fuchsia = false
+@@ -128,7 +130,7 @@ if (is_android) {
+   }
+ }
+ 
+-if (target_os == "win") {
++if (target_os == "win" && !is_mingw) {
+   # By default we look for 2017 (Enterprise, Pro, and Community), then 2015. If MSVC is installed in a
+   # non-default location, you can set win_vc to inform us where it is.
+ 
+@@ -139,7 +141,7 @@ if (target_os == "win") {
+                         # directory.
+ }
+ 
+-if (target_os == "win") {
++if (target_os == "win" && !is_mingw) {
+   if (win_toolchain_version == "") {
+     win_toolchain_version = exec_script("//gn/highest_version_dir.py",
+                                         [
+@@ -233,7 +235,7 @@ if (!is_official_build) {
+       [ "//gn/skia:warnings_for_public_headers" ]
+ }
+ 
+-if (is_win) {
++if (is_win && !is_mingw) {
+   # Windows tool chain
+   set_default_toolchain("//gn/toolchain:msvc")
+   default_toolchain_name = "msvc"
+diff --git a/gn/skia/BUILD.gn b/gn/skia/BUILD.gn
+index 8fda912..2d89d7d 100644
+--- a/gn/skia/BUILD.gn
++++ b/gn/skia/BUILD.gn
+@@ -59,7 +59,7 @@ config("default") {
+   # Disable warnings about unknown attributes.
+   # (These unknown attribute warnings are on by default, so we don't make
+   # disabling them part of :warnings, as some targets remove :warnings.)
+-  if (is_win && !is_clang) {
++  if (is_win && !is_mingw && !is_clang) {
+     cflags += [
+       "/wd5030",
+       "/wd5051",
+@@ -75,50 +75,56 @@ config("default") {
+   }
+ 
+   if (is_win) {
+-    if (is_clang && current_cpu == "arm64") {
+-      cflags += [ "--target=arm64-windows" ]
+-    }
+-    cflags += [
+-      "/bigobj",  # Some of our files are bigger than the regular limits.
+-      "/utf-8",  # Set Source and Executable character sets to UTF-8.
+-    ]
+-    cflags_cc += [ "/std:c++20" ]
+-
+-    if (!is_clang) {
+-      # https://developercommunity.visualstudio.com/t/Incorrect-C4573-when-taking-address-of-m/10662923
+-      cflags_cc += [ "/Zc:lambda" ]
+-    }
+     defines += [
+-      "_CRT_SECURE_NO_WARNINGS",  # Disables warnings about sscanf().
+-      "_HAS_EXCEPTIONS=0",  # Disables exceptions in MSVC STL.
+       "WIN32_LEAN_AND_MEAN",
+       "NOMINMAX",
+     ]
++    if (is_mingw) {
++      cflags_cc += [ "-std=c++20" ]
++    } else {
++      if (is_clang && current_cpu == "arm64") {
++        cflags += [ "--target=arm64-windows" ]
++      }
++      cflags += [
++        "/bigobj",  # Some of our files are bigger than the regular limits.
++        "/utf-8",  # Set Source and Executable character sets to UTF-8.
++      ]
++      cflags_cc += [ "/std:c++20" ]
+ 
+-    _include_dirs = [
+-      "$win_vc/Tools/MSVC/$win_toolchain_version/include",
+-      "$win_sdk/Include/$win_sdk_version/shared",
+-      "$win_sdk/Include/$win_sdk_version/ucrt",
+-      "$win_sdk/Include/$win_sdk_version/um",
+-      "$win_sdk/Include/$win_sdk_version/winrt",
+-    ]
++      if (!is_clang) {
++        # https://developercommunity.visualstudio.com/t/Incorrect-C4573-when-taking-address-of-m/10662923
++        cflags_cc += [ "/Zc:lambda" ]
++      }
++      defines += [
++        "_CRT_SECURE_NO_WARNINGS",  # Disables warnings about sscanf().
++        "_HAS_EXCEPTIONS=0",  # Disables exceptions in MSVC STL.
++      ]
+ 
+-    if (is_clang) {
+-      foreach(dir, _include_dirs) {
+-        cflags += [
+-          "-imsvc",
+-          dir,
+-        ]
++      _include_dirs = [
++        "$win_vc/Tools/MSVC/$win_toolchain_version/include",
++        "$win_sdk/Include/$win_sdk_version/shared",
++        "$win_sdk/Include/$win_sdk_version/ucrt",
++        "$win_sdk/Include/$win_sdk_version/um",
++        "$win_sdk/Include/$win_sdk_version/winrt",
++      ]
++
++      if (is_clang) {
++        foreach(dir, _include_dirs) {
++          cflags += [
++            "-imsvc",
++            dir,
++          ]
++        }
++      } else {
++        include_dirs = _include_dirs
+       }
+-    } else {
+-      include_dirs = _include_dirs
+-    }
+ 
+-    lib_dirs = [
+-      "$win_sdk/Lib/$win_sdk_version/ucrt/$current_cpu",
+-      "$win_sdk/Lib/$win_sdk_version/um/$current_cpu",
+-      "$win_vc/Tools/MSVC/$win_toolchain_version/lib/$current_cpu",
+-    ]
++      lib_dirs = [
++        "$win_sdk/Lib/$win_sdk_version/ucrt/$current_cpu",
++        "$win_sdk/Lib/$win_sdk_version/um/$current_cpu",
++        "$win_vc/Tools/MSVC/$win_toolchain_version/lib/$current_cpu",
++      ]
++    }
+   } else {
+     cflags += [
+       "-fPIC",
+@@ -134,13 +140,25 @@ config("default") {
+       "-mfpu=neon",
+       "-mthumb",
+     ]
+-  } else if (current_cpu == "x86" && !is_win) {
++  } else if (current_cpu == "x86" && (!is_win || is_mingw)) {
+     asmflags += [ "-m32" ]
+-    cflags += [
+-      "-m32",
+-      "-msse2",
+-      "-mfpmath=sse",
+-    ]
++    cflags += [ "-m32" ]
++    if (is_mingw) {
++      # Windows 95 never sets CR4.OSFXSR, so every SSE/SSE2 instruction faults.
++      # Use baseline i686 code (x87 floats, no MMX/SSE).
++      cflags += [
++        "-march=pentium",
++        "-mno-mmx",
++        "-mno-sse",
++        "-mno-sse2",
++        "-mfpmath=387",
++      ]
++    } else {
++      cflags += [
++        "-msse2",
++        "-mfpmath=sse",
++      ]
++    }
+     ldflags += [ "-m32" ]
+   } else if (current_cpu == "loong64") {
+     cflags += [
+@@ -149,7 +167,7 @@ config("default") {
+     ]
+   }
+ 
+-  if (malloc != "" && !is_win) {
++  if (malloc != "" && (!is_win || is_mingw)) {
+     cflags += [
+       "-fno-builtin-malloc",
+       "-fno-builtin-calloc",
+@@ -310,7 +328,7 @@ config("default") {
+     sanitize = ""
+   }
+ 
+-  if (is_win && !is_clang && sanitize == "ASAN") {
++  if (is_win && !is_mingw && !is_clang && sanitize == "ASAN") {
+     sanitizers = "address"
+     cflags += [ "/fsanitize=$sanitizers" ]
+   } else if (sanitize != "" && sanitize != "MSVC") {
+@@ -346,7 +364,7 @@ config("default") {
+       cflags += [ "-fno-sanitize=function" ]
+     }
+ 
+-    if (is_win) {
++    if (is_win && !is_mingw) {
+       cflags += [
+         # On Release builds, we get strange warnings about string literals.
+         "/GF-",
+@@ -385,7 +403,7 @@ config("recover_pointer_overflow") {
+ 
+ config("no_exceptions") {
+   # Exceptions are disabled by default on Windows.  (Use /EHsc to enable them.)
+-  if (!is_win) {
++  if (!is_win || is_mingw) {
+     cflags_cc = [ "-fno-exceptions" ]
+     cflags_objcc = cflags_cc
+   }
+@@ -398,14 +416,14 @@ config("warnings") {
+   cflags_objcc = []
+ 
+   if (werror) {
+-    if (is_win) {
++    if (is_win && !is_mingw) {
+       cflags += [ "/WX" ]
+     } else {
+       cflags += [ "-Werror" ]
+     }
+   }
+ 
+-  if (is_win) {
++  if (is_win && !is_mingw) {
+     cflags += [
+       "/W3",  # Turn on lots of warnings.
+ 
+@@ -608,7 +626,7 @@ config("warnings") {
+   }
+ 
+   # !is_clang is a proxy for gcc.
+-  if (!is_clang && !is_win) {
++  if (!is_clang && (!is_win || is_mingw)) {
+     cflags += [
+       "-Wno-unreachable-code",  # Causes false positives in old GCC; removed
+                                 # from modern GCC entirely
+@@ -652,7 +670,7 @@ config("debug_symbols") {
+       "-gline-tables-only",
+       "-funwind-tables",  # Helps make in-process backtraces fuller.
+     ]
+-  } else if (is_win) {
++  } else if (is_win && !is_mingw) {
+     cflags = [ "/Z7" ]
+     if (is_clang) {
+       cflags += [ "-gcodeview-ghash" ]
+@@ -672,7 +690,7 @@ config("no_rtti") {
+   # -fsanitize=vptr requires RTTI which is enabled as a part of
+   # -fsanitize=undefined
+   if (sanitize != "ASAN") {
+-    if (is_win) {
++    if (is_win && !is_mingw) {
+       cflags_cc = [ "/GR-" ]
+     } else {
+       cflags_cc = [ "-fno-rtti" ]
+@@ -683,7 +701,7 @@ config("no_rtti") {
+ 
+ config("optimize") {
+   ldflags = []
+-  if (is_win) {
++  if (is_win && !is_mingw) {
+     cflags = [
+       "/O2",
+       "/Zc:inline",
+@@ -761,7 +779,7 @@ config("executable") {
+       "-rdynamic",
+       "-Wl,-rpath,\$ORIGIN",
+     ]
+-  } else if (is_win) {
++  } else if (is_win && !is_mingw) {
+     ldflags = [
+       "/SUBSYSTEM:CONSOLE",  # Quiet "no subsystem specified; CONSOLE assumed".
+       "/INCREMENTAL:NO",  # Quiet warnings about failing to incrementally link
+diff --git a/include/private/base/SkAttributes.h b/include/private/base/SkAttributes.h
+index ff1adaa..d171efc 100644
+--- a/include/private/base/SkAttributes.h
++++ b/include/private/base/SkAttributes.h
+@@ -24,7 +24,7 @@
+  *     SK_ALWAYS_INLINE void someMethod() { ... }   // should always be inlined
+  */
+ #if !defined(SK_ALWAYS_INLINE)
+-#  if defined(SK_BUILD_FOR_WIN)
++#  if defined(SK_BUILD_FOR_WIN) && !defined(__GNUC__)
+ #    define SK_ALWAYS_INLINE __forceinline
+ #  else
+ #    define SK_ALWAYS_INLINE SK_ATTRIBUTE(always_inline) inline
+@@ -36,7 +36,7 @@
+  * you can use SK_NEVER_INLINE to prevent inlining.
+  */
+ #if !defined(SK_NEVER_INLINE)
+-#  if defined(SK_BUILD_FOR_WIN)
++#  if defined(SK_BUILD_FOR_WIN) && !defined(__GNUC__)
+ #    define SK_NEVER_INLINE __declspec(noinline)
+ #  else
+ #    define SK_NEVER_INLINE SK_ATTRIBUTE(noinline)
+diff --git a/modules/skcms/src/skcms_internals.h b/modules/skcms/src/skcms_internals.h
+index 02aa7b7..ed6d2ad 100644
+--- a/modules/skcms/src/skcms_internals.h
++++ b/modules/skcms/src/skcms_internals.h
+@@ -59,7 +59,7 @@ extern "C" {
+     #elif defined(__GNUC__) && !defined(SKCMS_HAS_MUSTTAIL)
+         // GCC on riscv64 does not support our tail call functions
+         // cf. https://gcc.gnu.org/bugzilla/show_bug.cgi?id=121784
+-        #if __has_cpp_attribute(clang::musttail) && !defined(__riscv)
++        #if __has_cpp_attribute(clang::musttail) && !defined(__riscv) && !defined(_WIN32)
+             #define SKCMS_HAS_MUSTTAIL 1
+         #else
+             #define SKCMS_HAS_MUSTTAIL 0
+diff --git a/src/core/SkBitmapProcState_opts.cpp b/src/core/SkBitmapProcState_opts.cpp
+index 3961d72..57bbfd1 100644
+--- a/src/core/SkBitmapProcState_opts.cpp
++++ b/src/core/SkBitmapProcState_opts.cpp
+@@ -27,7 +27,7 @@ namespace SkOpts {
+     static bool init() {
+     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+         // All Init_foo functions are omitted when optimizing for size
+-    #elif defined(SK_CPU_X86)
++    #elif defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+         #if SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_SSSE3
+             if (SkCpu::Supports(SkCpu::SSSE3)) { Init_BitmapProcState_ssse3(); }
+         #endif
+diff --git a/src/core/SkBitmapProcState_opts_ssse3.cpp b/src/core/SkBitmapProcState_opts_ssse3.cpp
+index 3418403..df4afe8 100644
+--- a/src/core/SkBitmapProcState_opts_ssse3.cpp
++++ b/src/core/SkBitmapProcState_opts_ssse3.cpp
+@@ -8,7 +8,8 @@
+ #include "include/private/base/SkFeatures.h"
+ #include "src/core/SkOptsTargets.h"
+ 
+-#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE)
++#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE) && \
++    !defined(SK_DISABLE_X86_SIMD_OPTS)
+ 
+ // The order of these includes is important:
+ // 1) Select the target CPU architecture by defining SK_OPTS_TARGET and including SkOpts_SetTarget
+diff --git a/src/core/SkBlitMask_opts.cpp b/src/core/SkBlitMask_opts.cpp
+index 42307c4..3dd350b 100644
+--- a/src/core/SkBlitMask_opts.cpp
++++ b/src/core/SkBlitMask_opts.cpp
+@@ -25,7 +25,7 @@ namespace SkOpts {
+     static bool init() {
+     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+         // All Init_foo functions are omitted when optimizing for size
+-    #elif defined(SK_CPU_X86)
++    #elif defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+         #if SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_SSSE3
+             if (SkCpu::Supports(SkCpu::SSSE3)) { Init_BlitMask_ssse3(); }
+         #endif
+diff --git a/src/core/SkBlitMask_opts_ssse3.cpp b/src/core/SkBlitMask_opts_ssse3.cpp
+index 8b7d256..b4c7054 100644
+--- a/src/core/SkBlitMask_opts_ssse3.cpp
++++ b/src/core/SkBlitMask_opts_ssse3.cpp
+@@ -9,7 +9,8 @@
+ #include "src/core/SkBlitMask.h"
+ #include "src/core/SkOptsTargets.h"
+ 
+-#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE)
++#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE) && \
++    !defined(SK_DISABLE_X86_SIMD_OPTS)
+ 
+ // The order of these includes is important:
+ // 1) Select the target CPU architecture by defining SK_OPTS_TARGET and including SkOpts_SetTarget
+diff --git a/src/core/SkBlitRow_opts.cpp b/src/core/SkBlitRow_opts.cpp
+index 6b125ac..adeb5c1 100644
+--- a/src/core/SkBlitRow_opts.cpp
++++ b/src/core/SkBlitRow_opts.cpp
+@@ -27,7 +27,7 @@ namespace SkOpts {
+     static bool init() {
+     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+         // All Init_foo functions are omitted when optimizing for size
+-    #elif defined(SK_CPU_X86)
++    #elif defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+         #if SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_AVX2
+             if (SkCpu::Supports(SkCpu::HSW)) { Init_BlitRow_hsw(); }
+         #endif
+diff --git a/src/core/SkBlitRow_opts_hsw.cpp b/src/core/SkBlitRow_opts_hsw.cpp
+index e110b8c..033c99f 100644
+--- a/src/core/SkBlitRow_opts_hsw.cpp
++++ b/src/core/SkBlitRow_opts_hsw.cpp
+@@ -9,7 +9,8 @@
+ #include "src/core/SkBlitRow.h"
+ #include "src/core/SkOptsTargets.h"
+ 
+-#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE)
++#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE) && \
++    !defined(SK_DISABLE_X86_SIMD_OPTS)
+ 
+ // The order of these includes is important:
+ // 1) Select the target CPU architecture by defining SK_OPTS_TARGET and including SkOpts_SetTarget
+diff --git a/src/core/SkCpu.cpp b/src/core/SkCpu.cpp
+index cdac7db..61e9931 100644
+--- a/src/core/SkCpu.cpp
++++ b/src/core/SkCpu.cpp
+@@ -9,7 +9,7 @@
+ 
+ #include "include/private/base/SkOnce.h"
+ 
+-#if defined(SK_CPU_X86)
++#if defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+     #if defined(_MSC_VER)
+         #include <intrin.h>
+         static void cpuid (uint32_t abcd[4]) { __cpuid  ((int*)abcd, 1);    }
+diff --git a/src/core/SkMemset_opts.cpp b/src/core/SkMemset_opts.cpp
+index 3170ab8..17171d1 100644
+--- a/src/core/SkMemset_opts.cpp
++++ b/src/core/SkMemset_opts.cpp
+@@ -31,7 +31,7 @@ namespace SkOpts {
+     static bool init() {
+     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+         // All Init_foo functions are omitted when optimizing for size
+-    #elif defined(SK_CPU_X86)
++    #elif defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+         #if SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_AVX
+             if (SkCpu::Supports(SkCpu::AVX)) { Init_Memset_avx(); }
+         #endif
+diff --git a/src/core/SkMemset_opts_avx.cpp b/src/core/SkMemset_opts_avx.cpp
+index 9a4d1f8..979906f 100644
+--- a/src/core/SkMemset_opts_avx.cpp
++++ b/src/core/SkMemset_opts_avx.cpp
+@@ -9,7 +9,8 @@
+ #include "src/core/SkMemset.h"
+ #include "src/core/SkOptsTargets.h"
+ 
+-#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE)
++#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE) && \
++    !defined(SK_DISABLE_X86_SIMD_OPTS)
+ 
+ // The order of these includes is important:
+ // 1) Select the target CPU architecture by defining SK_OPTS_TARGET and including SkOpts_SetTarget
+diff --git a/src/core/SkOpts.cpp b/src/core/SkOpts.cpp
+index 6b48eb6..f4dacc3 100644
+--- a/src/core/SkOpts.cpp
++++ b/src/core/SkOpts.cpp
+@@ -51,7 +51,7 @@ namespace SkOpts {
+     static bool init() {
+     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+         // All Init_foo functions are omitted when optimizing for size
+-    #elif defined(SK_CPU_X86)
++    #elif defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+         #if SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_AVX2
+             if (SkCpu::Supports(SkCpu::HSW)) { Init_hsw(); }
+         #endif
+diff --git a/src/core/SkSwizzler_opts.cpp b/src/core/SkSwizzler_opts.cpp
+index 0665a19..14a0efe 100644
+--- a/src/core/SkSwizzler_opts.cpp
++++ b/src/core/SkSwizzler_opts.cpp
+@@ -38,7 +38,7 @@ namespace SkOpts {
+     static bool init() {
+     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+         // All Init_foo functions are omitted when optimizing for size
+-    #elif defined(SK_CPU_X86)
++    #elif defined(SK_CPU_X86) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+         #if SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_SSSE3
+             if (SkCpu::Supports(SkCpu::SSSE3)) { Init_Swizzler_ssse3(); }
+         #endif
+diff --git a/src/core/SkSwizzler_opts_hsw.cpp b/src/core/SkSwizzler_opts_hsw.cpp
+index 68c85d9..7f62d65 100644
+--- a/src/core/SkSwizzler_opts_hsw.cpp
++++ b/src/core/SkSwizzler_opts_hsw.cpp
+@@ -12,6 +12,7 @@
+ 
+ #if defined(SK_CPU_X86) && \
+     !defined(SK_ENABLE_OPTIMIZE_SIZE) && \
++    !defined(SK_DISABLE_X86_SIMD_OPTS) && \
+     SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_AVX2
+ 
+ // The order of these includes is important:
+diff --git a/src/core/SkSwizzler_opts_ssse3.cpp b/src/core/SkSwizzler_opts_ssse3.cpp
+index 1721e59..d537ab1 100644
+--- a/src/core/SkSwizzler_opts_ssse3.cpp
++++ b/src/core/SkSwizzler_opts_ssse3.cpp
+@@ -12,6 +12,7 @@
+ 
+ #if defined(SK_CPU_X86) && \
+     !defined(SK_ENABLE_OPTIMIZE_SIZE) && \
++    !defined(SK_DISABLE_X86_SIMD_OPTS) && \
+     SK_CPU_SSE_LEVEL < SK_CPU_SSE_LEVEL_SSSE3
+ 
+ // The order of these includes is important:
+diff --git a/src/opts/SkOpts_hsw.cpp b/src/opts/SkOpts_hsw.cpp
+index 578a004..0501e92 100644
+--- a/src/opts/SkOpts_hsw.cpp
++++ b/src/opts/SkOpts_hsw.cpp
+@@ -7,7 +7,7 @@
+ 
+ #include "src/core/SkOpts.h"
+ 
+-#if !defined(SK_ENABLE_OPTIMIZE_SIZE)
++#if !defined(SK_ENABLE_OPTIMIZE_SIZE) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+ 
+ #define SK_OPTS_NS hsw
+ #include "src/opts/SkRasterPipeline_opts.h"
+diff --git a/src/opts/SkOpts_skx.cpp b/src/opts/SkOpts_skx.cpp
+index 96b0728..f3bb6eb 100644
+--- a/src/opts/SkOpts_skx.cpp
++++ b/src/opts/SkOpts_skx.cpp
+@@ -7,7 +7,7 @@
+ 
+ #include "src/core/SkOpts.h"
+ 
+-#if !defined(SK_ENABLE_OPTIMIZE_SIZE)
++#if !defined(SK_ENABLE_OPTIMIZE_SIZE) && !defined(SK_DISABLE_X86_SIMD_OPTS)
+ 
+ #define SK_OPTS_NS skx
+ #include "src/opts/SkRasterPipeline_opts.h"
+diff --git a/src/ports/SkFontMgr_win_stub.cpp b/src/ports/SkFontMgr_win_stub.cpp
+new file mode 100644
+index 0000000..1a71fbd
+--- /dev/null
++++ b/src/ports/SkFontMgr_win_stub.cpp
+@@ -0,0 +1,26 @@
++/*
++ * Copyright 2026, Ladybird Windows 95 port.
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Windows 95 has no DirectWrite.  These entry points keep the Windows
++ * Skia ABI link-compatible until a Win9x-appropriate font manager is wired up.
++ */
++
++#include "include/core/SkTypes.h"
++
++#if defined(SK_BUILD_FOR_WIN)
++
++#include "include/core/SkFontMgr.h"
++#include "include/ports/SkTypeface_win.h"
++
++sk_sp<SkFontMgr> SkFontMgr_New_DirectWrite(IDWriteFactory*, IDWriteFontCollection*)
++{
++    return nullptr;
++}
++
++sk_sp<SkFontMgr> SkFontMgr_New_DirectWrite(IDWriteFactory*, IDWriteFontCollection*, IDWriteFontFallback*)
++{
++    return nullptr;
++}
++
++#endif

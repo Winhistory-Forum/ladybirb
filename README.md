@@ -1,5 +1,7 @@
 # Ladybird
 
+> **Windows 95 port:** this repository is "Ladybirb" — this Ladybird snapshot ported to Windows 95 OSR2. See [WINDOWS95.md](WINDOWS95.md).
+
 [Ladybird](https://ladybird.org) is a truly independent web browser, using a novel engine based on web standards.
 
 > [!IMPORTANT]
